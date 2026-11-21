@@ -32,7 +32,6 @@ const elements = {
   pickerModeTabsGroup: document.querySelector(".picker-mode-tabs"),
   pickerScopeNote: document.querySelector("#picker-scope-note"),
   rangeTabs: [...document.querySelectorAll(".range-tab")],
-  rangeTabIndicator: document.querySelector(".range-tab-indicator"),
   findDecksButton: document.querySelector("#find-decks-button"),
   resultsList: document.querySelector("#results-list"),
   resultsSummary: document.querySelector("#results-summary"),
@@ -56,7 +55,7 @@ const state = {
   // toggles apply to all four decks. Include is always deck-scoped.
   pickerScope: "deck",
   page: 0,
-  pendingSearchTabs: new Map(),
+  pendingSearches: new Map(),
 };
 
 function makeElement(tagName, className, text) {
@@ -87,6 +86,7 @@ function canonicalSearchId(search) {
 function buildPopularDecksUrl(search) {
   const url = new URL("https://royaleapi.com/decks/popular");
   const params = new URLSearchParams({
+    lang: "en",
     time: `${search.days}d`,
     sort: "rating",
     size: "30",
@@ -116,7 +116,6 @@ function searchForDeck(deckIndex) {
     exclude: [...new Set([...state.globalExclude, ...filter.exclude])].sort(),
   };
   search.id = canonicalSearchId(search);
-  search.sourceUrl = buildPopularDecksUrl(search);
   return search;
 }
 
@@ -130,10 +129,6 @@ function uniqueDeckSearches() {
     searches.get(search.id).deckSlots.push(index + 1);
   });
   return [...searches.values()];
-}
-
-function importStorageKey(prefix, transferId) {
-  return `${prefix}${transferId}`;
 }
 
 function createImportTransferId() {
@@ -179,43 +174,35 @@ function importStorageKeys(prefix) {
 }
 
 function storedPendingSearch(transferId) {
-  const pending = readImportStorage(importStorageKey(IMPORT_PENDING_PREFIX, transferId));
+  const pending = readImportStorage(`${IMPORT_PENDING_PREFIX}${transferId}`);
   if (
-    !pending ||
+    !isCurrentTransfer(pending) ||
     pending.transferId !== transferId ||
-    !pending.search ||
-    !Array.isArray(pending.deckIndexes) ||
-    !Number.isFinite(pending.createdAt) ||
-    Date.now() - pending.createdAt > IMPORT_TRANSFER_MAX_AGE_MS
+    !pending.search
   ) {
     return null;
   }
   return pending;
 }
 
-function persistPendingSearch(pending) {
-  writeImportStorage(importStorageKey(IMPORT_PENDING_PREFIX, pending.transferId), pending);
+function isCurrentTransfer(record) {
+  return Number.isFinite(record?.createdAt) &&
+    Date.now() - record.createdAt <= IMPORT_TRANSFER_MAX_AGE_MS;
 }
 
 function forgetPendingSearch(transferId) {
-  removeImportStorage(importStorageKey(IMPORT_PENDING_PREFIX, transferId));
-  state.pendingSearchTabs.forEach((pending, tab) => {
-    if (pending.transferId === transferId) state.pendingSearchTabs.delete(tab);
-  });
+  state.pendingSearches.delete(transferId);
+  removeImportStorage(`${IMPORT_PENDING_PREFIX}${transferId}`);
 }
 
 function pruneExpiredImportTransfers() {
+  for (const [id, pending] of state.pendingSearches) {
+    if (!isCurrentTransfer(pending)) forgetPendingSearch(id);
+  }
   [IMPORT_PENDING_PREFIX, IMPORT_RELAY_PREFIX]
     .flatMap((prefix) => importStorageKeys(prefix))
     .forEach((key) => {
-      const record = readImportStorage(key);
-      if (
-        !record ||
-        !Number.isFinite(record.createdAt) ||
-        Date.now() - record.createdAt > IMPORT_TRANSFER_MAX_AGE_MS
-      ) {
-        removeImportStorage(key);
-      }
+      if (!isCurrentTransfer(readImportStorage(key))) removeImportStorage(key);
     });
 }
 
@@ -255,16 +242,17 @@ function collectRoyaleApiDecks(targetOrigin) {
         );
         const winsMatch = statsText.match(/([\d.]+)%\s*[\d.]+%\s*[\d.]+%/u);
         return {
-          rank: index + 1,
           name: segment.querySelector("h4")?.textContent?.trim() || `Deck ${index + 1}`,
           statsUrl: statsAnchor?.href ?? null,
           cards,
           rating: ratingMatch ? Number.parseFloat(ratingMatch[1]) : null,
           winRate: winsMatch ? Number.parseFloat(winsMatch[1]) : null,
         };
-      })
-      .filter((deck) => deck.statsUrl);
+      });
 
+    if (decks.some((deck) => !deck.statsUrl)) {
+      throw new Error("A deck's stats link is not ready. Wait for RoyaleAPI to finish loading, then try again.");
+    }
     if (decks.some((deck) => deck.rating === null)) {
       throw new Error("A deck Rating is not ready. Wait for RoyaleAPI to finish loading, then try again.");
     }
@@ -284,6 +272,7 @@ function collectRoyaleApiDecks(targetOrigin) {
     let relayStarted = false;
     function relayThroughFinderPage() {
       if (relayStarted) return;
+      if (!transferId) throw new Error("Reopen this search from the Finder to start a new handoff.");
       relayStarted = true;
       const json = JSON.stringify({ transferId, payload });
       const bytes = new TextEncoder().encode(json);
@@ -322,11 +311,7 @@ function collectRoyaleApiDecks(targetOrigin) {
       window.clearTimeout(timeout);
       window.removeEventListener("message", receiveResult);
       if (!event.data.ok) {
-        if (transferId) {
-          relayThroughFinderPage();
-        } else {
-          window.alert(`War Deck Finder: ${event.data.message || "The import was rejected."}`);
-        }
+        window.alert(`War Deck Finder: ${event.data.message || "The import was rejected."}`);
         return;
       }
       window.close();
@@ -385,8 +370,6 @@ function activeDeckFilter() {
 }
 
 function resetSearchResults() {
-  state.controller?.abort();
-  state.controller = null;
   state.data = null;
   state.page = 0;
   elements.resultsList.replaceChildren();
@@ -401,9 +384,9 @@ function resetSearchResults() {
 // Filters changed after a search: keep the results visible but flag them as
 // outdated instead of wiping the list.
 function markResultsStale() {
+  const wasLoading = state.loading;
   state.controller?.abort();
   state.controller = null;
-  if (state.loading) setLoading(false);
 
   if (!state.data) {
     resetSearchResults();
@@ -411,56 +394,30 @@ function markResultsStale() {
   }
 
   document.body.classList.add("results-stale");
-  render();
+  if (wasLoading) {
+    setLoading(false);
+    renderResults();
+  }
 }
 
 function openDataModal() {
-  elements.dataModal.classList.remove("hidden");
   document.body.classList.add("modal-open");
   elements.dataImportMessage.textContent = "";
-  elements.dataCloseButton.focus();
-}
-
-function closeDataModal() {
-  elements.dataModal.classList.add("hidden");
-  if (elements.filterModal.classList.contains("hidden")) {
-    document.body.classList.remove("modal-open");
-  }
-}
-
-function prunePendingSearchTabs() {
-  let changed = false;
-  state.pendingSearchTabs.forEach((pending, tab) => {
-    const expired = Date.now() - pending.createdAt > IMPORT_TRANSFER_MAX_AGE_MS;
-    if (tab.closed || expired) {
-      state.pendingSearchTabs.delete(tab);
-      if (expired) removeImportStorage(importStorageKey(IMPORT_PENDING_PREFIX, pending.transferId));
-      changed = true;
-    }
-  });
-  if (changed) renderDeckSlots();
+  elements.dataModal.showModal();
 }
 
 function openSearchTab(search, deckIndexes) {
-  prunePendingSearchTabs();
   pruneExpiredImportTransfers();
   const transferId = createImportTransferId();
-  const pending = {
-    transferId,
-    search,
-    deckIndexes: [...deckIndexes],
-    createdAt: Date.now(),
-  };
-  persistPendingSearch(pending);
-
-  const sourceUrl = new URL(search.sourceUrl);
+  const sourceUrl = new URL(buildPopularDecksUrl(search));
   sourceUrl.searchParams.set("wdf_import", transferId);
   const tab = window.open(sourceUrl.toString(), "_blank");
-  if (!tab) {
-    forgetPendingSearch(transferId);
-    return false;
-  }
-  state.pendingSearchTabs.set(tab, pending);
+  if (!tab) return false;
+
+  clearPendingDecks(deckIndexes);
+  const record = { transferId, search, createdAt: Date.now() };
+  state.pendingSearches.set(transferId, { ...record, deckIndexes, tab });
+  writeImportStorage(`${IMPORT_PENDING_PREFIX}${transferId}`, record);
   renderDeckSlots();
   return true;
 }
@@ -484,24 +441,23 @@ function openCurrentSearches() {
 }
 
 function isDeckSearchPending(deckIndex) {
-  return [...state.pendingSearchTabs.values()].some((pending) =>
-    pending.deckIndexes.includes(deckIndex),
+  return [...state.pendingSearches.values()].some((pending) =>
+    isCurrentTransfer(pending) && !pending.tab.closed && pending.deckIndexes.includes(deckIndex),
   );
 }
 
-function clearDeckImports(deckIndexes) {
+function clearPendingDecks(deckIndexes) {
+  if (deckIndexes.length === 0) return;
   const affected = new Set(deckIndexes);
-  affected.forEach((deckIndex) => {
-    state.deckImports[deckIndex] = null;
-  });
-  state.pendingSearchTabs.forEach((pending) => {
+  for (const pending of state.pendingSearches.values()) {
     pending.deckIndexes = pending.deckIndexes.filter((deckIndex) => !affected.has(deckIndex));
-    if (pending.deckIndexes.length === 0) {
-      forgetPendingSearch(pending.transferId);
-    } else {
-      persistPendingSearch(pending);
-    }
-  });
+    if (pending.deckIndexes.length === 0) forgetPendingSearch(pending.transferId);
+  }
+}
+
+function clearDeckImports(deckIndexes) {
+  deckIndexes.forEach((index) => { state.deckImports[index] = null; });
+  clearPendingDecks(deckIndexes);
 }
 
 function validateReturnedImport(payload, expectedSearch) {
@@ -517,23 +473,38 @@ function validateReturnedImport(payload, expectedSearch) {
   if (
     sourceUrl.protocol !== "https:" ||
     !["royaleapi.com", "www.royaleapi.com"].includes(sourceUrl.hostname) ||
+    sourceUrl.username || sourceUrl.password || sourceUrl.port ||
     sourceUrl.pathname !== "/decks/popular"
   ) {
     throw new Error("The returned data did not come from a RoyaleAPI search.");
   }
   const timeRange = sourceUrl.searchParams.get("time");
-  const days = Number.parseInt(String(timeRange).replace(/d$/u, ""), 10);
   const returnedSearch = {
-    days,
-    include: [...new Set(sourceUrl.searchParams.getAll("inc"))].sort(),
-    exclude: [...new Set(sourceUrl.searchParams.getAll("exc"))].sort(),
+    days: expectedSearch.days,
+    include: [...new Set(sourceUrl.searchParams.getAll("inc").filter(Boolean))].sort(),
+    exclude: [...new Set(sourceUrl.searchParams.getAll("exc").filter(Boolean))].sort(),
   };
   returnedSearch.id = canonicalSearchId(returnedSearch);
-  if (payload.timeRange !== `${days}d` || returnedSearch.id !== expectedSearch.id) {
+  if (timeRange !== `${expectedSearch.days}d` || payload.timeRange !== timeRange ||
+      returnedSearch.id !== expectedSearch.id) {
     throw new Error("The returned data no longer matches this deck's filters.");
   }
   if (!Array.isArray(payload.decks) || payload.decks.length > 30) {
     throw new Error("RoyaleAPI returned an invalid candidate list.");
+  }
+  const deckKeys = new Set();
+  for (const deck of payload.decks) {
+    if (
+      !Array.isArray(deck?.cards) ||
+      deck.cards.length !== DECK_SLOT_SIZE ||
+      new Set(deck.cards).size !== DECK_SLOT_SIZE ||
+      deck.cards.some((key) => typeof key !== "string") ||
+      typeof deck.statsUrl !== "string" ||
+      !Number.isFinite(deck.rating) || deck.rating < 0 || deck.rating > 100
+    ) {
+      throw new Error("RoyaleAPI returned an incomplete candidate. Reload the search before importing it.");
+    }
+    deckKeys.add([...deck.cards].sort().join(","));
   }
   return {
     payload: {
@@ -541,6 +512,7 @@ function validateReturnedImport(payload, expectedSearch) {
       sourceUrl: sourceUrl.toString(),
       decks: payload.decks,
     },
+    candidateCount: deckKeys.size,
     importedAt: new Date().toISOString(),
   };
 }
@@ -569,21 +541,6 @@ function applyReturnedImport(payload, pending) {
   markResultsStale();
 }
 
-function findStoredPendingSearch(payload) {
-  return importStorageKeys(IMPORT_PENDING_PREFIX)
-    .map((key) => readImportStorage(key))
-    .filter((pending) => {
-      if (!pending?.transferId || !storedPendingSearch(pending.transferId)) return false;
-      try {
-        validateReturnedImport(payload, pending.search);
-        return true;
-      } catch {
-        return false;
-      }
-    })
-    .sort((first, second) => second.createdAt - first.createdAt)[0] ?? null;
-}
-
 function receiveRoyaleApiImport(event) {
   if (
     !["https://royaleapi.com", "https://www.royaleapi.com"].includes(event.origin) ||
@@ -591,12 +548,11 @@ function receiveRoyaleApiImport(event) {
   ) {
     return;
   }
-  const tabPending = state.pendingSearchTabs.get(event.source);
   const transferId = event.data.transferId;
-  const pending =
-    tabPending ??
-    (typeof transferId === "string" ? storedPendingSearch(transferId) : null);
-  if (!pending) {
+  const pending = transferId == null
+    ? [...state.pendingSearches.values()].find((search) => search.tab === event.source)
+    : state.pendingSearches.get(transferId);
+  if (!isCurrentTransfer(pending) || pending.tab !== event.source) {
     sendImportResult(event, event.data.requestId, false, "The Finder settings changed. Reopen this search.");
     return;
   }
@@ -624,11 +580,9 @@ function relayRecordFromValue(value) {
     }
   }
   if (
-    !relay ||
+    !isCurrentTransfer(relay) ||
     typeof relay.transferId !== "string" ||
-    !relay.payload ||
-    !Number.isFinite(relay.createdAt) ||
-    Date.now() - relay.createdAt > IMPORT_TRANSFER_MAX_AGE_MS
+    !relay.payload
   ) {
     return null;
   }
@@ -638,12 +592,12 @@ function relayRecordFromValue(value) {
 function receiveRelayedImport(value) {
   const relay = relayRecordFromValue(value);
   if (!relay) return false;
-  const pending = storedPendingSearch(relay.transferId);
-  if (!pending) return false;
+  const pending = state.pendingSearches.get(relay.transferId);
+  if (!isCurrentTransfer(pending)) return false;
 
   try {
     applyReturnedImport(relay.payload, pending);
-    removeImportStorage(importStorageKey(IMPORT_RELAY_PREFIX, relay.transferId));
+    removeImportStorage(`${IMPORT_RELAY_PREFIX}${relay.transferId}`);
     return true;
   } catch {
     return false;
@@ -668,12 +622,9 @@ function handleImportReturn() {
     if (!envelope || !envelope.payload) {
       throw new Error("The returned RoyaleAPI data is incomplete. Reopen the search from the Finder.");
     }
-    const pending =
-      (typeof envelope.transferId === "string"
-        ? storedPendingSearch(envelope.transferId)
-        : null) ?? findStoredPendingSearch(envelope.payload);
+    const pending = typeof envelope.transferId === "string" && storedPendingSearch(envelope.transferId);
     if (!pending) {
-      throw new Error("This Finder handoff expired. Return to the original tab and reopen the search.");
+      throw new Error("This handoff has no active search. Return to the original Finder tab and reopen the search.");
     }
     validateReturnedImport(envelope.payload, pending.search);
 
@@ -682,37 +633,33 @@ function handleImportReturn() {
       payload: envelope.payload,
       createdAt: Date.now(),
     };
-    if (
-      !writeImportStorage(importStorageKey(IMPORT_RELAY_PREFIX, pending.transferId), relay)
-    ) {
+    const key = `${IMPORT_RELAY_PREFIX}${pending.transferId}`;
+    function confirmDelivery(event) {
+      if (event.key !== key || event.newValue !== null || !isCurrentTransfer(relay)) return;
+      window.removeEventListener("storage", confirmDelivery);
+      elements.dataImportMessage.textContent = "Candidate data received by the original Finder tab.";
+      window.close();
+    }
+    window.addEventListener("storage", confirmDelivery);
+    if (!writeImportStorage(key, relay)) {
+      window.removeEventListener("storage", confirmDelivery);
       throw new Error("Safari blocked the Finder handoff. Reopen the search and try again.");
     }
     elements.dataImportMessage.textContent =
-      "Candidate data returned to the original Finder tab. This tab will close automatically.";
-    window.setTimeout(() => window.close(), 300);
+      "Waiting for the original Finder tab. If you refreshed or closed it, reopen the search.";
   } catch (error) {
     elements.dataImportMessage.textContent = error.message;
   }
   return true;
 }
 
-function setActiveDeckFilter(index) {
+function openFilterModal(index, scope = "deck") {
   state.activeDeckFilter = index;
-  renderDeckFilterPanel();
-}
-
-function openFilterModal(index) {
-  setActiveDeckFilter(index);
-  state.pickerScope = "deck";
-  setPickerMode("include");
-  elements.filterModal.classList.remove("hidden");
+  state.pickerScope = scope;
+  renderCardPicker();
+  setPickerMode(scope === "global" ? "exclude" : "include");
   document.body.classList.add("modal-open");
-  elements.filterCloseButton.focus();
-}
-
-function closeFilterModal() {
-  elements.filterModal.classList.add("hidden");
-  document.body.classList.remove("modal-open");
+  elements.filterModal.showModal();
 }
 
 function setPickerMode(mode) {
@@ -743,14 +690,22 @@ function updateFilterDeckName() {
 // -- beginners otherwise have no way to tell "Exclude" apart from "Exclude
 // from every deck" since they share the same tab.
 function updatePickerScopeNote() {
-  const isGlobal = state.pickerScope === "global";
-  elements.pickerScopeNote.classList.toggle("global", state.pickerMode === "exclude" && isGlobal);
-  const showGlobalNote = state.pickerMode === "exclude" && isGlobal;
-  elements.pickerScopeNote.textContent = showGlobalNote ? "Excluding cards from all decks." : "";
-  elements.pickerScopeNote.classList.toggle("hidden", !showGlobalNote);
+  elements.pickerScopeNote.classList.toggle("hidden", state.pickerScope !== "global");
+}
+
+function currentSearchIds() {
+  return state.deckFilters.map((_, index) => searchForDeck(index).id);
+}
+
+function updateAfterFilterChange(previousSearchIds) {
+  const changedDecks = currentSearchIds().flatMap((id, index) => id === previousSearchIds[index] ? [] : [index]);
+  clearDeckImports(changedDecks);
+  renderDeckFilterPanel();
+  if (changedDecks.length > 0) markResultsStale();
 }
 
 function changeDeckFilter(deckIndex, mode, cardKey, action) {
+  const previousSearchIds = currentSearchIds();
   const filter = state.deckFilters[deckIndex];
 
   if (mode === "exclude-global") {
@@ -791,13 +746,7 @@ function changeDeckFilter(deckIndex, mode, cardKey, action) {
     }
   }
 
-  clearDeckImports(
-    mode === "exclude-global"
-      ? state.deckFilters.map((_, index) => index)
-      : [deckIndex],
-  );
-  renderDeckFilterPanel();
-  markResultsStale();
+  updateAfterFilterChange(previousSearchIds);
 }
 
 function togglePickerCard(cardKey) {
@@ -820,18 +769,16 @@ function togglePickerCard(cardKey) {
 }
 
 function clearDeckFilter(deckIndex) {
+  const previousSearchIds = currentSearchIds();
   state.deckFilters[deckIndex] = { include: [], exclude: [] };
-  clearDeckImports([deckIndex]);
-  renderDeckFilterPanel();
-  markResultsStale();
+  updateAfterFilterChange(previousSearchIds);
 }
 
 function clearAllFilters() {
+  const previousSearchIds = currentSearchIds();
   state.deckFilters = Array.from({ length: 4 }, () => ({ include: [], exclude: [] }));
   state.globalExclude = [];
-  clearDeckImports(state.deckFilters.map((_, index) => index));
-  renderDeckFilterPanel();
-  markResultsStale();
+  updateAfterFilterChange(previousSearchIds);
 }
 
 function createCardImage(key, className = "card-art") {
@@ -863,52 +810,42 @@ function createSelectedCardTile(deckIndex, mode, cardKey) {
 
 function createDeckSlot(deckIndex) {
   const filter = state.deckFilters[deckIndex];
-  const button = makeElement("section", "deck-slot");
-  button.tabIndex = 0;
-  button.setAttribute("role", "button");
-  button.setAttribute("aria-label", `Edit filters for Deck ${deckIndex + 1}`);
-  button.addEventListener("click", () => openFilterModal(deckIndex));
-  button.addEventListener("keydown", (event) => {
-    if (event.target !== button) return;
-    if (event.key === "Enter" || event.key === " ") {
-      event.preventDefault();
-      openFilterModal(deckIndex);
-    }
-  });
+  const slot = makeElement("section", "deck-slot");
+  slot.addEventListener("click", () => openFilterModal(deckIndex));
 
   const header = makeElement("div", "deck-slot-header");
   const deckNumber = deckIndex + 1;
+  const editButton = makeElement("button", "deck-slot-title", `Deck ${deckNumber} filters`);
+  editButton.type = "button";
+  editButton.id = `edit-deck-${deckNumber}`;
+  editButton.setAttribute("aria-label", `Edit filters for Deck ${deckNumber}`);
   const imported = state.deckImports[deckIndex];
   const pending = isDeckSearchPending(deckIndex);
+  const countLabel = imported && `${imported.candidateCount} ${imported.candidateCount === 1 ? "candidate" : "candidates"}`;
   const dataStatus = makeElement(
     "span",
     `deck-data-status ${pending ? "pending" : imported ? "ready" : "missing"}`,
     pending
       ? "Waiting for RoyaleAPI…"
       : imported
-        ? `${imported.payload.decks.length} candidates · ${formatImportedTime(imported.importedAt)}`
+        ? `${countLabel} · ${formatImportedTime(imported.importedAt)}`
         : "No candidate data",
   );
   if (imported) {
-    dataStatus.title = `${imported.payload.decks.length} candidates · ${formatImportedAt(imported.importedAt)}`;
+    dataStatus.title = `${countLabel} · ${formatImportedAt(imported.importedAt)}`;
   }
-  const dataButton = makeElement(
-    "button",
-    "deck-data-button",
-    pending ? "Waiting…" : imported ? "Update data" : "Import data",
-  );
+  const action = pending ? "Retry import" : imported ? "Update data" : "Import data";
+  const dataButton = makeElement("button", "deck-data-button", action);
   dataButton.type = "button";
-  dataButton.disabled = pending;
-  dataButton.setAttribute(
-    "aria-label",
-    `${imported ? "Update" : "Import"} candidate data for Deck ${deckNumber}`,
-  );
+  dataButton.id = `import-deck-${deckNumber}`;
+  dataButton.setAttribute("aria-label", `${action} for Deck ${deckNumber}`);
   dataButton.addEventListener("click", (event) => {
     event.stopPropagation();
     openDeckSearch(deckIndex);
   });
   const clearButton = makeElement("button", "clear-deck-button", "Clear deck");
   clearButton.type = "button";
+  clearButton.id = `clear-deck-${deckNumber}`;
   clearButton.disabled = filter.include.length === 0 && filter.exclude.length === 0;
   clearButton.setAttribute("aria-label", `Clear filters for Deck ${deckNumber}`);
   clearButton.addEventListener("click", (event) => {
@@ -917,7 +854,7 @@ function createDeckSlot(deckIndex) {
   });
   const dataControls = makeElement("div", "deck-data-controls");
   dataControls.append(dataStatus, dataButton, clearButton);
-  header.append(makeElement("span", "deck-slot-title", `Deck ${deckNumber} filters`), dataControls);
+  header.append(editButton, dataControls);
 
   const slotCards = makeElement("div", "deck-slot-cards");
   filter.include.forEach((cardKey) => {
@@ -928,23 +865,26 @@ function createDeckSlot(deckIndex) {
     slotCards.append(createEmptySlot());
   }
 
-  button.append(header, slotCards);
+  slot.append(header, slotCards);
 
   if (filter.exclude.length > 0) {
     const excludeRow = makeElement("div", "deck-slot-exclude-row");
     filter.exclude.forEach((cardKey) => {
       excludeRow.append(createSelectedCardTile(deckIndex, "exclude-local", cardKey));
     });
-    button.append(excludeRow);
+    slot.append(excludeRow);
   }
 
-  return button;
+  return slot;
 }
 
 function renderDeckSlots() {
+  const focused = document.activeElement;
+  const focusedId = elements.deckSlotGrid.contains(focused) ? focused.id : "";
   elements.deckSlotGrid.replaceChildren(
     ...state.deckFilters.map((_, index) => createDeckSlot(index)),
   );
+  if (focusedId) document.getElementById(focusedId)?.focus({ preventScroll: true });
 }
 
 function renderExcludeStrip() {
@@ -983,10 +923,7 @@ function createPickerCard(card) {
   return button;
 }
 
-// Evolutions ("musketeer-ev1") and hero skins ("musketeer-hero") are the
-// same physical card as their base form -- a deck (or the globally-excluded
-// list) can't hold two variants of the same card any more than it could
-// hold two copies of the plain one.
+// Evolutions and Heroes use the same deck slot as their base card.
 function includesSameBaseCard(cardKeys, cardKey) {
   const base = baseCardKey(cardKey);
   return cardKeys.some((key) => baseCardKey(key) === base);
@@ -996,7 +933,7 @@ function updatePickerCardState(button) {
   const cardKey = button.dataset.cardKey;
   const filter = activeDeckFilter();
   const isGlobalScope = state.pickerScope === "global";
-  const isIncluded = filter.include.includes(cardKey);
+  const isIncluded = !isGlobalScope && filter.include.includes(cardKey);
   const isExcluded = isGlobalScope ? state.globalExclude.includes(cardKey) : filter.exclude.includes(cardKey);
   const isGloballyExcluded = state.globalExclude.includes(cardKey);
   const isIncludedInThisDeck = state.pickerMode === "include" && !isIncluded && includesSameBaseCard(filter.include, cardKey);
@@ -1006,12 +943,9 @@ function updatePickerCardState(button) {
     state.deckFilters.some(
       (deckFilter, index) => index !== state.activeDeckFilter && includesSameBaseCard(deckFilter.include, cardKey),
     );
-  // A globally-excluded card (in any form) can't also be included or locally
-  // excluded -- lock it everywhere except the global-exclude view itself,
-  // where toggling it off needs to stay possible. Including a card (or one
-  // of its other forms) already used anywhere else is blocked too: war
-  // decks need 32 unique cards across all four.
-  const isLocked = !isGlobalScope && (isGloballyExcluded || isIncludedInThisDeck || isIncludedInAnotherDeck);
+  const isFull = state.pickerMode === "include" && !isIncluded && filter.include.length >= DECK_SLOT_SIZE;
+  const isLocked = !isGlobalScope &&
+    (isGloballyExcluded || isIncludedInThisDeck || isIncludedInAnotherDeck || isFull);
   const stateBadge = button.querySelector(".picker-card-state");
 
   button.classList.toggle("included", isIncluded);
@@ -1022,7 +956,9 @@ function updatePickerCardState(button) {
     ? "excluded from all decks"
     : isIncludedInThisDeck
       ? "already in this deck"
-      : "already used in another deck";
+      : isIncludedInAnotherDeck
+        ? "already used in another deck"
+        : "all eight include slots are filled";
   button.setAttribute(
     "aria-label",
     isLocked ? `${cardNameForKey(cardKey)} ${lockReason}` : `${state.pickerMode} ${cardNameForKey(cardKey)}`,
@@ -1043,8 +979,6 @@ function renderCardPicker() {
   if (elements.cardPickerGrid.children.length !== state.cards.length) {
     elements.cardPickerGrid.replaceChildren(...state.cards.map(createPickerCard));
   }
-
-  updatePickerSelectionState();
 }
 
 function renderDeckFilterPanel() {
@@ -1057,15 +991,15 @@ function renderDeckFilterPanel() {
 function setLoading(loading) {
   state.loading = loading;
   document.body.classList.toggle("is-loading", loading);
-  // Not a native `disabled`: a disabled button stops receiving ALL mouse
-  // events (even mousedown), which would swallow the second click of the
-  // double-click easter egg. loadWarDecks() already de-dupes via AbortController.
+  // Keep click events available for the easter egg while the search runs.
   elements.findDecksButton.setAttribute("aria-disabled", String(loading));
+  elements.resultsList.setAttribute("aria-busy", String(loading));
   elements.rangeTabs.forEach((tab) => {
     tab.disabled = loading;
   });
 
   if (loading) {
+    elements.resultsSummary.textContent = "Finding bundles…";
     elements.resultsList.replaceChildren(createLoadingSkeleton(), createLoadingSkeleton());
     elements.emptyState.classList.add("hidden");
     elements.pagination.classList.add("hidden");
@@ -1087,7 +1021,7 @@ function candidateForIndex(index) {
 }
 
 function baseCardKey(cardKey) {
-  return cardKey.replace(/-(?:ev\d+|hero)$/u, "");
+  return state.cardLookup.get(cardKey)?.baseKey ?? cardKey;
 }
 
 // Map a deck to its well-known archetype name (Log Bait, Hog 2.6, Pekka
@@ -1108,7 +1042,12 @@ function deckArchetype(baseKeys) {
   if (has("hog-rider")) {
     if (has("earthquake")) return "Hog EQ";
     if (has("executioner", "tornado")) return "Hog Exenado";
-    if (has("cannon") && any("musketeer", "ice-golem")) return "Hog 2.6";
+    if (
+      has("musketeer", "cannon", "ice-golem", "skeletons", "fireball", "the-log") &&
+      any("ice-spirit", "electro-spirit")
+    ) {
+      return "Hog 2.6";
+    }
     return "Hog Cycle";
   }
   if (has("pekka")) {
@@ -1121,7 +1060,7 @@ function deckArchetype(baseKeys) {
   if (has("electro-giant")) return "Electro Giant";
   if (has("goblin-giant")) return has("sparky") ? "GobGiant Sparky" : "Goblin Giant";
   if (has("royal-giant")) return "Royal Giant";
-  if (has("giant")) return any("prince", "dark-prince") ? "Giant Double Prince" : "Giant Beatdown";
+  if (has("giant")) return has("prince", "dark-prince") ? "Giant Double Prince" : "Giant Beatdown";
   if (has("elixir-golem")) return has("battle-healer") ? "EGolem Healer" : "Elixir Golem";
   if (has("graveyard")) return has("freeze") ? "GY Freeze" : "Graveyard";
   if (has("three-musketeers")) return "3M";
@@ -1197,9 +1136,9 @@ function deckFamilyColor(deck) {
   return FAMILY_COLORS[archetypeFamily(deckIdentity(deck))];
 }
 
-function createBundleDeckNames(warDeck) {
+function createBundleDeckNames(candidateIndexes) {
   const names = makeElement("span", "bundle-wincons");
-  warDeck.candidateIndexes.forEach((candidateIndex, index) => {
+  candidateIndexes.forEach((candidateIndex, index) => {
     if (index > 0) names.append(makeElement("span", "bundle-separator", " · "));
     const deck = candidateForIndex(candidateIndex);
     const name = makeElement("span", "bundle-deck-name", deckIdentity(deck));
@@ -1212,12 +1151,12 @@ function createBundleDeckNames(warDeck) {
   return names;
 }
 
-function createDeckPanel(deck, rank) {
+function createDeckPanel(deck) {
   const panel = makeElement("section", "deck-panel");
   panel.style.setProperty("--family-color", deckFamilyColor(deck));
   const header = makeElement("div", "deck-panel-header");
   header.append(
-    makeElement("span", "rank-badge", `#${rank}`),
+    makeElement("span", "rank-badge", `#${deck.rank}`),
     makeElement("h3", "", deck?.name ?? "Unknown deck"),
   );
   panel.append(header);
@@ -1251,14 +1190,14 @@ function createDeckPanel(deck, rank) {
   return panel;
 }
 
-function createWarDeckCard(warDeck, index) {
+function createWarDeckCard(candidateIndexes, index) {
   const details = makeElement("details", "war-card");
 
   const summary = makeElement("summary", "war-card-summary");
   const identity = makeElement("div", "bundle-identity");
   identity.append(
     makeElement("span", "bundle-number", String(index + 1).padStart(2, "0")),
-    createBundleDeckNames(warDeck),
+    createBundleDeckNames(candidateIndexes),
   );
 
   const summaryRight = makeElement("div", "summary-right");
@@ -1268,13 +1207,17 @@ function createWarDeckCard(warDeck, index) {
   summary.append(identity, summaryRight);
   details.append(summary);
 
-  const body = makeElement("div", "war-card-body");
-  const deckGrid = makeElement("div", "deck-grid");
-  warDeck.candidateIndexes.forEach((candidateIndex, deckIndex) => {
-    deckGrid.append(createDeckPanel(candidateForIndex(candidateIndex), warDeck.deckRanks[deckIndex]));
+  details.addEventListener("toggle", function renderDeckPanels() {
+    if (!details.open || !details.isConnected) return;
+    const body = makeElement("div", "war-card-body");
+    const deckGrid = makeElement("div", "deck-grid");
+    for (const candidateIndex of candidateIndexes) {
+      deckGrid.append(createDeckPanel(candidateForIndex(candidateIndex)));
+    }
+    body.append(deckGrid);
+    details.append(body);
+    details.removeEventListener("toggle", renderDeckPanels);
   });
-  body.append(deckGrid);
-  details.append(body);
   return details;
 }
 
@@ -1282,11 +1225,13 @@ function createPageButton(label, page, { active = false, disabled = false, ariaL
   const button = makeElement("button", "page-button", label);
   button.type = "button";
   if (ariaLabel) button.setAttribute("aria-label", ariaLabel);
+  if (active) button.setAttribute("aria-current", "page");
   button.classList.toggle("active", active);
   button.disabled = disabled;
   button.addEventListener("click", () => {
     state.page = page;
     renderResults();
+    elements.resultsList.focus({ preventScroll: true });
     elements.resultsList.scrollIntoView({ block: "start" });
   });
   return button;
@@ -1348,19 +1293,26 @@ function renderPagination(totalPages) {
   elements.pagination.replaceChildren(...items);
 }
 
+// The compact response stores one candidate index per byte, in deck slot order.
+function bundleCandidateIndexes(bundle) {
+  if (typeof bundle !== "number") return bundle.candidateIndexes;
+  return [bundle >>> 24, (bundle >>> 16) & 255, (bundle >>> 8) & 255, bundle & 255];
+}
+
 function renderResults() {
   if (!state.data) return;
-  const results = state.data.warDecks;
+  const results = state.data.bundleIndexes ?? state.data.warDecks;
   const totalPages = Math.ceil(results.length / PAGE_SIZE);
   state.page = Math.min(Math.max(state.page, 0), Math.max(totalPages - 1, 0));
   const start = state.page * PAGE_SIZE;
   const visible = results.slice(start, start + PAGE_SIZE);
 
   elements.resultsList.replaceChildren(
-    ...visible.map((warDeck, index) => createWarDeckCard(warDeck, start + index)),
+    ...visible.map((bundle, index) => createWarDeckCard(bundleCandidateIndexes(bundle), start + index)),
   );
 
-  elements.resultsSummary.textContent = `${formatNumber(results.length)} bundles found`;
+  elements.resultsSummary.textContent =
+    `${formatNumber(results.length)} ${results.length === 1 ? "bundle" : "bundles"} found`;
 
   const isEmpty = results.length === 0;
   elements.emptyState.classList.toggle("hidden", !isEmpty);
@@ -1373,10 +1325,6 @@ function renderResults() {
   renderPagination(isEmpty ? 0 : totalPages);
 }
 
-function render() {
-  renderResults();
-}
-
 function currentDeckFilters() {
   return state.deckFilters.map((filter) => ({
     include: [...filter.include],
@@ -1385,7 +1333,7 @@ function currentDeckFilters() {
 }
 
 async function loadWarDecks() {
-  state.controller?.abort();
+  if (state.loading) return;
   const controller = new AbortController();
   state.controller = controller;
   document.body.classList.remove("results-stale");
@@ -1400,7 +1348,7 @@ async function loadWarDecks() {
         `Import candidate data for ${missingDecks.length === 1 ? "Deck" : "Decks"} ${missingDecks.join(" & ")} first.`,
       );
     }
-    const response = await fetch("/api/war-decks", {
+    const response = await fetch("/api/war-decks?format=compact", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -1410,25 +1358,35 @@ async function loadWarDecks() {
       }),
       signal: controller.signal,
     });
-    const data = await response.json();
+    const data = await response.json().catch(() => null);
+    if (controller.signal.aborted) return;
 
-    if (!response.ok) {
-      throw new Error(data.message ?? "The search could not be completed.");
+    if (
+      !response.ok ||
+      !Array.isArray(data?.candidateDecks) ||
+      (!Array.isArray(data.bundleIndexes) && !Array.isArray(data.warDecks))
+    ) {
+      throw new Error(data?.message ?? "The search could not be completed.");
     }
 
     state.data = data;
     state.page = 0;
-    render();
+    renderResults();
   } catch (error) {
-    if (error.name === "AbortError") return;
-    state.data = null;
-    elements.resultsList.replaceChildren();
+    if (controller.signal.aborted) return;
+    if (state.data) {
+      document.body.classList.add("results-stale");
+      renderResults();
+    } else {
+      elements.resultsList.replaceChildren();
+    }
     elements.emptyState.classList.remove("hidden");
     elements.emptyTitle.textContent = "Search failed";
     elements.emptyMessage.textContent = error.message;
     elements.resultsSummary.textContent = "Search unavailable";
   } finally {
     if (state.controller === controller) {
+      state.controller = null;
       setLoading(false);
     }
   }
@@ -1444,17 +1402,15 @@ async function loadCards() {
 
   state.cards = data.cards;
   state.cardLookup = new Map(state.cards.map((card) => [card.key, card]));
+  if (elements.filterModal.open) renderCardPicker();
   renderDeckFilterPanel();
-  renderCardPicker();
-  if (!state.loading && !state.data) {
-    resetSearchResults();
-  }
 }
 
 async function initialize() {
   elements.bookmarkletLink.href = createBookmarklet();
   pruneExpiredImportTransfers();
   if (handleImportReturn()) return;
+  renderDeckSlots();
 
   try {
     await loadCards();
@@ -1467,39 +1423,9 @@ async function initialize() {
   }
 }
 
-// The bubble indicator slides + grows to whichever tab is hovered, and
-// settles back on the active tab once the pointer leaves the group.
-function moveRangeIndicator(tab, { bubble = false } = {}) {
-  if (!tab) return;
-  const expand = bubble ? 4 : 0;
-  elements.rangeTabIndicator.style.width = `${tab.offsetWidth + expand * 2}px`;
-  elements.rangeTabIndicator.style.height = `${tab.offsetHeight + expand * 2}px`;
-  elements.rangeTabIndicator.style.transform =
-    `translate(${tab.offsetLeft - expand}px, ${tab.offsetTop - expand}px)`;
-}
-
-function activeRangeTab() {
-  return elements.rangeTabs.find((tab) => tab.classList.contains("active"));
-}
-
-function confirmRangeClick(tab) {
-  elements.rangeTabs.forEach((candidate) => candidate.classList.remove("is-confirming"));
-  elements.rangeTabIndicator.classList.remove("is-confirming");
-
-  // Restart the confirmation animations even when the active option is
-  // clicked again. Reading the indicator width flushes the removed classes.
-  void elements.rangeTabIndicator.offsetWidth;
-  tab.classList.add("is-confirming");
-  elements.rangeTabIndicator.classList.add("is-confirming");
-}
-
 elements.rangeTabs.forEach((tab) => {
-  tab.addEventListener("mouseenter", () => moveRangeIndicator(tab, { bubble: true }));
-
   tab.addEventListener("click", () => {
     const days = Number.parseInt(tab.dataset.days, 10);
-    moveRangeIndicator(tab, { bubble: true });
-    confirmRangeClick(tab);
     if (days === state.days || state.loading) return;
     state.days = days;
     clearDeckImports(state.deckFilters.map((_, index) => index));
@@ -1513,21 +1439,14 @@ elements.rangeTabs.forEach((tab) => {
   });
 });
 
-elements.rangeTabIndicator.parentElement.addEventListener("mouseleave", () => {
-  moveRangeIndicator(activeRangeTab());
-});
-
-moveRangeIndicator(activeRangeTab());
-
 // Easter egg: double-clicking the CTA pops out a little autoplaying clip.
 // Tracked manually (rather than relying on the native "dblclick" event)
 // since OS/trackpad double-click timing varies and can miss the native event.
 const DOUBLE_CLICK_WINDOW_MS = 450;
 let lastFindDecksClickAt = 0;
+let funPopupFrame = 0;
 
 const funPopupCtx = elements.funPopupCanvas.getContext("2d", { willReadFrequently: true });
-elements.funPopupCanvas.width = 480;
-elements.funPopupCanvas.height = Math.round((480 * elements.funPopupVideo.videoHeight) / elements.funPopupVideo.videoWidth) || 427;
 
 // Removes the clip's flat blue backdrop frame-by-frame: blue pixels have a
 // much higher blue channel than red/green, everything in the character
@@ -1554,89 +1473,84 @@ function renderChromaFrame() {
   }
 
   funPopupCtx.putImageData(frame, 0, 0);
-  requestAnimationFrame(renderChromaFrame);
+  funPopupFrame = requestAnimationFrame(renderChromaFrame);
 }
 
 elements.findDecksButton.addEventListener("click", () => {
   const now = Date.now();
   if (now - lastFindDecksClickAt < DOUBLE_CLICK_WINDOW_MS) {
     lastFindDecksClickAt = 0;
-    elements.funPopup.classList.remove("hidden");
+    if (!funPopupCtx) return;
     elements.funPopupVideo.currentTime = 0;
-    elements.funPopupVideo.muted = false;
-    elements.funPopupVideo.play().then(() => requestAnimationFrame(renderChromaFrame)).catch(() => {});
-  } else {
-    lastFindDecksClickAt = now;
+    elements.funPopupVideo.play().catch(() => {});
+    return;
   }
+  lastFindDecksClickAt = now;
   loadWarDecks();
 });
 
-elements.funPopupVideo.addEventListener("ended", () => {
-  elements.funPopup.classList.add("hidden");
+elements.funPopupVideo.addEventListener("playing", () => {
+  const { videoWidth, videoHeight } = elements.funPopupVideo;
+  elements.funPopupCanvas.width = 480;
+  elements.funPopupCanvas.height = Math.round(480 * videoHeight / videoWidth);
+  elements.funPopup.classList.remove("hidden");
+  cancelAnimationFrame(funPopupFrame);
+  renderChromaFrame();
 });
 
-elements.funPopup.addEventListener("click", () => {
-  elements.funPopupVideo.pause();
+function hideFunPopup() {
+  cancelAnimationFrame(funPopupFrame);
   elements.funPopup.classList.add("hidden");
-});
+}
+
+elements.funPopupVideo.addEventListener("ended", hideFunPopup);
+elements.funPopupVideo.addEventListener("pause", hideFunPopup);
+elements.funPopup.addEventListener("click", () => elements.funPopupVideo.pause());
 
 elements.pickerModeTabs.forEach((tab) => {
-  tab.addEventListener("click", () => {
-    // Include is always this-deck-only. Exclude keeps whatever scope is
-    // already active (global if opened via the toolbar's Exclude button,
-    // this-deck-only otherwise) -- clicking the tab itself never changes it.
-    if (tab.dataset.mode === "include") {
-      state.pickerScope = "deck";
-    }
-    setPickerMode(tab.dataset.mode);
-  });
+  tab.addEventListener("click", () => setPickerMode(tab.dataset.mode));
 });
 
-elements.filterCloseButton.addEventListener("click", closeFilterModal);
-
-elements.dataButton.addEventListener("click", () => openDataModal());
+elements.dataButton.addEventListener("click", openDataModal);
 elements.sourceSearchButton.addEventListener("click", openCurrentSearches);
-elements.dataCloseButton.addEventListener("click", closeDataModal);
-
-elements.dataModal.addEventListener("click", (event) => {
-  if (event.target === elements.dataModal) closeDataModal();
-});
 
 elements.bookmarkletLink.addEventListener("click", (event) => {
   event.preventDefault();
   elements.dataImportMessage.textContent = "Drag the button into Safari's Favorites Bar.";
 });
 
-elements.filterModal.addEventListener("click", (event) => {
-  if (event.target === elements.filterModal) {
-    closeFilterModal();
-  }
-});
+for (const dialog of [elements.dataModal, elements.filterModal]) {
+  dialog.addEventListener("click", (event) => {
+    if (event.target === dialog) dialog.close();
+  });
+  dialog.addEventListener("close", () => document.body.classList.remove("modal-open"));
+}
 
-document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && !elements.filterModal.classList.contains("hidden")) {
-    closeFilterModal();
-  }
-  if (event.key === "Escape" && !elements.dataModal.classList.contains("hidden")) {
-    closeDataModal();
-  }
+elements.dataCloseButton.addEventListener("click", () => elements.dataModal.close());
+elements.filterCloseButton.addEventListener("click", () => elements.filterModal.close());
+elements.filterDoneButton.addEventListener("click", () => elements.filterModal.close());
+elements.filterModal.addEventListener("close", () => {
+  const opener = state.pickerScope === "global"
+    ? elements.plannerExcludeButton
+    : document.getElementById(`edit-deck-${state.activeDeckFilter + 1}`);
+  opener?.focus({ preventScroll: true });
 });
-
-elements.filterDoneButton.addEventListener("click", closeFilterModal);
 
 elements.plannerExcludeButton.addEventListener("click", () => {
-  openFilterModal(state.activeDeckFilter);
-  state.pickerScope = "global";
-  setPickerMode("exclude");
+  openFilterModal(state.activeDeckFilter, "global");
 });
 
 elements.plannerClearAllButton.addEventListener("click", clearAllFilters);
 
 window.addEventListener("message", receiveRoyaleApiImport);
 window.addEventListener("focus", () => {
-  prunePendingSearchTabs();
+  const hadPending = state.pendingSearches.size > 0;
   pruneExpiredImportTransfers();
   consumeStoredImportRelays();
+  if (hadPending) renderDeckSlots();
+});
+window.addEventListener("pagehide", () => {
+  for (const id of state.pendingSearches.keys()) forgetPendingSearch(id);
 });
 window.addEventListener("storage", (event) => {
   if (event.key?.startsWith(IMPORT_RELAY_PREFIX) && event.newValue) {

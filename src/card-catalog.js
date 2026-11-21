@@ -1304,7 +1304,6 @@ const CARD_CATALOG = Object.freeze([
     "baseKey": "boss-bandit"
   }
 ].map((card) => Object.freeze(card)));
-const CARD_KEYS = new Set(CARD_CATALOG.map((card) => card.key));
 
 // Elixir cost per base card (RoyaleAPI data; hero/evolution variants share
 // their base card's cost).
@@ -1357,7 +1356,7 @@ const ELIXIR_COSTS = Object.freeze({
   "goblin-drill": 4,
   "goblin-gang": 3,
   "goblin-giant": 6,
-  "goblin-hut": 5,
+  "goblin-hut": 4,
   "goblin-machine": 5,
   "goblins": 2,
   "goblinstein": 5,
@@ -1441,24 +1440,4 @@ function getCardCatalog() {
   }));
 }
 
-function hasCardKey(key) {
-  return CARD_KEYS.has(key);
-}
-
-function validateCardKeys(keys, label = "cards") {
-  if (!Array.isArray(keys)) {
-    throw new Error(`${label} must be an array.`);
-  }
-
-  keys.forEach((key) => {
-    if (!hasCardKey(key)) {
-      throw new Error(`Unknown card key in ${label}: ${key}`);
-    }
-  });
-}
-
-module.exports = {
-  getCardCatalog,
-  hasCardKey,
-  validateCardKeys,
-};
+module.exports = { getCardCatalog };

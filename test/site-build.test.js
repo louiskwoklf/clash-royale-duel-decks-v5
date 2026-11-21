@@ -74,9 +74,9 @@ function deckFilters(includes = [[], [], [], []], excludes = [[], [], [], []]) {
   return includes.map((include, index) => ({ include, exclude: excludes[index] ?? [] }));
 }
 
-async function findWarDecks(worker, env, payload) {
+async function findWarDecks(worker, env, payload, query = "") {
   return worker.fetch(
-    new Request("https://war-decks.example/api/war-decks", {
+    new Request(`https://war-decks.example/api/war-decks${query}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
@@ -108,6 +108,29 @@ test("Sites worker serves the finished page with absolute social metadata", asyn
   assert.doesNotMatch(html, /Update data/u);
 });
 
+test("transformed HTML does not forward asset validators or range requests", async () => {
+  const worker = await loadWorker();
+  const env = createEnv();
+  const fetchAsset = env.ASSETS.fetch;
+  env.ASSETS.fetch = async (request) => {
+    assert.equal(request.headers.get("if-none-match"), null);
+    assert.equal(request.headers.get("range"), null);
+    const asset = await fetchAsset(request);
+    asset.headers.set("Content-Length", "100");
+    asset.headers.set("ETag", '"asset"');
+    asset.headers.set("Accept-Ranges", "bytes");
+    return asset;
+  };
+  const response = await worker.fetch(new Request("https://war-decks.example/", {
+    headers: { "If-None-Match": '"asset"', Range: "bytes=0-99" },
+  }), env);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("content-length"), null);
+  assert.equal(response.headers.get("etag"), null);
+  assert.equal(response.headers.get("accept-ranges"), null);
+  assert.match(await response.text(), /https:\/\/war-decks\.example\/og\.png/u);
+});
+
 test("Sites worker exposes the card catalog without a network call", async () => {
   const worker = await loadWorker();
   const env = createEnv();
@@ -127,8 +150,8 @@ test("client returns bookmarklet data through a Cloudflare-safe local relay", as
   assert.match(app, /window\.close\(\);/u);
   assert.match(app, /deckImports: Array\(4\)\.fill\(null\)/u);
   assert.match(app, /days: 3,/u);
-  assert.doesNotMatch(app, /details\.open|isFirstOnPage/u);
-  assert.match(app, /function createBundleDeckNames\(warDeck\)/u);
+  assert.doesNotMatch(app, /details\.open\s*=|isFirstOnPage/u);
+  assert.match(app, /function createBundleDeckNames\(candidateIndexes\)/u);
   assert.match(app, /name\.classList\.toggle\("negative", deck\.winRate < 50\)/u);
   assert.match(styles, /\.bundle-deck-name\.winrate\s*\{[^}]+color: var\(--success\)/u);
   assert.match(styles, /\.bundle-deck-name\.winrate\.negative\s*\{[^}]+color: var\(--warning\)/u);
@@ -219,7 +242,7 @@ test("duplicate RoyaleAPI candidates are ignored without changing later ranks", 
 test("bundles are sorted by weighted average and lowest RoyaleAPI rating", async () => {
   const worker = await loadWorker();
   const env = createEnv();
-  const response = await findWarDecks(worker, env, {
+  const payload = {
     days: 1,
     deckFilters: deckFilters(),
     imports: [
@@ -233,13 +256,60 @@ test("bundles are sorted by weighted average and lowest RoyaleAPI rating", async
       importPayload({ decks: [candidateDeck(2, { rating: 60 })] }),
       importPayload({ decks: [candidateDeck(3, { rating: 60 })] }),
     ],
-  });
+  };
+  const response = await findWarDecks(worker, env, payload);
   assert.equal(response.status, 200);
   const result = await response.json();
   assert.equal(result.warDecks.length, 2);
   assert.deepEqual(result.warDecks[0].candidateIndexes, [1, 2, 3, 4]);
   assert.equal(result.warDecks[0].bundleScore, 65.625);
   assert.equal(result.warDecks[1].bundleScore, 55.625);
+
+  const compact = await (await findWarDecks(worker, env, payload, "?format=compact")).json();
+  assert.deepEqual(compact.candidateDecks, result.candidateDecks);
+  assert.deepEqual(compact.bundleIndexes, result.warDecks.map(({ candidateIndexes }) =>
+    Buffer.from(candidateIndexes).readUInt32BE(),
+  ));
+});
+
+test("URL aliases and swapped deck slots do not create duplicate bundles", async () => {
+  const worker = await loadWorker();
+  const env = createEnv();
+  const deckAlias = candidateDeck(0);
+  deckAlias.statsUrl = `https://www.royaleapi.com/decks/stats/${deckAlias.cards.join("%2C")}?lang=en`;
+  const response = await findWarDecks(worker, env, {
+    days: 1,
+    deckFilters: deckFilters(),
+    imports: [
+      importPayload({ deckIndexes: [0, 1] }),
+      importPayload({ decks: [candidateDeck(1), deckAlias] }),
+      importPayload({ deckIndexes: [2] }),
+      importPayload({ deckIndexes: [3] }),
+    ],
+  });
+  assert.equal(response.status, 200);
+  const { warDecks } = await response.json();
+  assert.deepEqual(warDecks.map((bundle) => bundle.candidateIndexes), [[0, 2, 4, 5]]);
+});
+
+test("bundles cannot share a base card across normal, evolution and Hero forms", async () => {
+  const worker = await loadWorker();
+  const env = createEnv();
+  const knightVariants = ["knight-ev1", "knight-hero"].map((variant) =>
+    candidateDeck(1, { cards: [variant, ...CANDIDATE_CARDS[1].slice(1)] }),
+  );
+  const response = await findWarDecks(worker, env, {
+    days: 1,
+    deckFilters: deckFilters(),
+    imports: [
+      importPayload({ deckIndexes: [0] }),
+      importPayload({ decks: knightVariants }),
+      importPayload({ deckIndexes: [2] }),
+      importPayload({ deckIndexes: [3] }),
+    ],
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual((await response.json()).warDecks, []);
 });
 
 test("every imported candidate must include a valid RoyaleAPI rating", async () => {
@@ -251,7 +321,7 @@ test("every imported candidate must include a valid RoyaleAPI rating", async () 
     days: 1,
     deckFilters: deckFilters(),
     imports: [
-      importPayload({ decks: [unratedDeck] }),
+      importPayload({ decks: [candidateDeck(0), unratedDeck] }),
       importPayload({ deckIndexes: [1] }),
       importPayload({ deckIndexes: [2] }),
       importPayload({ deckIndexes: [3] }),
@@ -259,6 +329,28 @@ test("every imported candidate must include a valid RoyaleAPI rating", async () 
   });
   assert.equal(response.status, 400);
   assert.match((await response.json()).message, /invalid rating/u);
+});
+
+test("worker stops reading an oversized request without a content length", async () => {
+  const worker = await loadWorker();
+  let reads = 0;
+  let cancelled = false;
+  const body = new ReadableStream({
+    pull(controller) {
+      reads += 1;
+      if (reads > 8) controller.close();
+      else controller.enqueue(new Uint8Array(128 * 1024));
+    },
+    cancel() { cancelled = true; },
+  });
+  const response = await worker.fetch(new Request("https://war-decks.example/api/war-decks", {
+    method: "POST",
+    body,
+    duplex: "half",
+  }), createEnv());
+  assert.equal(response.status, 413);
+  assert.equal(cancelled, true);
+  assert.ok(reads < 8);
 });
 
 test("missing in-memory pools prevent combinatorics and identify the decks", async () => {
@@ -286,6 +378,17 @@ test("submitted candidate pools must match each deck's exact filters", async () 
   });
   assert.equal(response.status, 400);
   assert.match((await response.json()).message, /does not match/u);
+});
+
+test("worker rejects unknown filter cards", async () => {
+  const worker = await loadWorker();
+  const response = await findWarDecks(worker, createEnv(), {
+    days: 1,
+    deckFilters: deckFilters([["not-a-card"], [], [], []]),
+    imports: CANDIDATE_CARDS.map((_, index) => importPayload({ deckIndexes: [index] })),
+  });
+  assert.equal(response.status, 400);
+  assert.match((await response.json()).message, /Unknown card key/u);
 });
 
 test("an in-memory pool may validly contain zero candidates", async () => {

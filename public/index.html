@@ -30,25 +30,9 @@
       <header class="site-header">
         <a class="brand" href="/" aria-label="War Deck Finder home">
           <svg class="brand-mark" viewBox="0 0 100 112" aria-hidden="true">
-            <defs>
-              <clipPath id="brand-shield-clip">
-                <path d="M50 6 L86 18 V52 C86 76 68 94 50 106 C32 94 14 76 14 52 V18 Z" />
-              </clipPath>
-            </defs>
-            <g clip-path="url(#brand-shield-clip)">
-              <polygon
-                class="brand-shield-blue"
-                points="0,0 55,0 42,28 60,50 40,72 58,94 48,112 0,112"
-              />
-              <polygon
-                class="brand-shield-red"
-                points="100,0 55,0 42,28 60,50 40,72 58,94 48,112 100,112"
-              />
-            </g>
             <path
-              class="brand-shield-border"
+              class="brand-shield"
               d="M50 6 L86 18 V52 C86 76 68 94 50 106 C32 94 14 76 14 52 V18 Z"
-              fill="none"
             />
             <path class="brand-shield-bolt" d="M51 43 L40 57 L50 57 L49 67 L60 53 L50 53 Z" />
           </svg>
@@ -66,7 +50,6 @@
           <span class="meta-label">Meta window</span>
 
           <div class="range-tabs" role="group" aria-label="Meta date range">
-            <span class="range-tab-indicator" aria-hidden="true"></span>
             <button class="range-tab" type="button" data-days="1" aria-pressed="false">
               1 day
             </button>
@@ -124,13 +107,13 @@
               <h2 id="results-heading">War decks</h2>
             </div>
             <div class="results-meta">
-              <p id="results-summary"></p>
+              <p id="results-summary" role="status"></p>
             </div>
           </div>
 
           <div class="stale-notice" aria-live="polite">
             <span class="stale-dot" aria-hidden="true"></span>
-            Deck settings or candidate data changed — press Find decks to update these results.
+            Showing results from your last successful search. Select Find decks to update them.
           </div>
 
           <div class="empty-state hidden" id="empty-state">
@@ -139,7 +122,7 @@
             <p id="empty-message">Try another meta window or adjust deck filters.</p>
           </div>
 
-          <div class="results-list" id="results-list" aria-live="polite"></div>
+          <div class="results-list" id="results-list" tabindex="-1"></div>
 
           <nav class="pagination hidden" id="pagination" aria-label="Bundle pages"></nav>
         </section>
@@ -152,13 +135,8 @@
     </div>
 
     <!-- Safari bookmarklet setup -->
-    <div class="filter-modal hidden" id="data-modal">
-      <div
-        class="card-filter-editor data-editor"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="data-modal-title"
-      >
+    <dialog class="filter-modal" id="data-modal" aria-labelledby="data-modal-title">
+      <div class="card-filter-editor data-editor">
         <div class="filter-editor-heading">
           <div>
             <p class="data-eyebrow">Safari bookmarklet</p>
@@ -169,6 +147,7 @@
             id="data-close-button"
             type="button"
             aria-label="Close Safari setup"
+            autofocus
           >
             ×
           </button>
@@ -195,18 +174,12 @@
         </div>
 
         <p class="data-import-message" id="data-import-message" aria-live="polite"></p>
-
       </div>
-    </div>
+    </dialog>
 
     <!-- Card picker pop-out: opened by selecting a deck slot -->
-    <div class="filter-modal hidden" id="filter-modal">
-      <div
-        class="card-filter-editor"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="filter-deck-name"
-      >
+    <dialog class="filter-modal" id="filter-modal" aria-labelledby="filter-deck-name">
+      <div class="card-filter-editor">
         <div class="filter-editor-heading">
           <h3 id="filter-deck-name">Deck 1</h3>
           <div class="filter-heading-actions">
@@ -215,6 +188,7 @@
               id="filter-close-button"
               type="button"
               aria-label="Close card picker"
+              autofocus
             >
               ×
             </button>
@@ -239,7 +213,9 @@
               Exclude
             </button>
           </div>
-          <p class="picker-scope-note" id="picker-scope-note"></p>
+          <p class="picker-scope-note hidden" id="picker-scope-note">
+            Excluding cards from all decks.
+          </p>
         </div>
         <div class="card-picker-grid" id="card-picker-grid" aria-label="Card picker"></div>
         <div class="exclude-card-strip" id="exclude-card-strip"></div>
@@ -249,11 +225,11 @@
           </button>
         </div>
       </div>
-    </div>
+    </dialog>
 
     <!-- Easter egg: double-click "Find decks" to pop this out -->
     <div class="fun-popup hidden" id="fun-popup" aria-hidden="true">
-      <video id="fun-popup-video" src="/media/reco.mov" playsinline></video>
+      <video id="fun-popup-video" src="/media/reco.mov" preload="none" playsinline></video>
       <canvas id="fun-popup-canvas"></canvas>
     </div>
   </body>

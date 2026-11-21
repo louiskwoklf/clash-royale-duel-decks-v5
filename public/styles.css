@@ -10,25 +10,20 @@
 :root {
   color-scheme: light;
 
-  --accent: #f2711c;
-  --accent-pressed: #d95c00;
-  --blue: var(--accent);
-  --blue-pressed: var(--accent-pressed);
-  --blue-active: #c94f00;
-  --on-blue: #ffffff;
+  --accent: #b94a00;
+  --accent-pressed: #a94200;
+  --header-orange: #c94f00;
+  --on-accent: #ffffff;
 
-  --link: #2185d0;
-  --link-pressed: #1678c2;
+  --link: #1670ae;
 
-  --warning: #db2828;
-  --warning-tint: rgba(219, 40, 40, 0.08);
-  --success: #16813e;
+  --warning: #c12424;
+  --warning-tint: rgba(193, 36, 36, 0.08);
+  --success: #137637;
   --danger: #8b0000;
 
   --ink: rgba(0, 0, 0, 0.87);
   --canvas-dark: #1b1c1d;
-  --surface-dark-elevated: #222426;
-  --surface-dark-card: #27292b;
 
   --canvas-light: #ffffff;
   --surface-soft: #f0f2f5;
@@ -36,7 +31,6 @@
   --surface-filter: #ffffff;
 
   --hairline-light: #d4d4d5;
-  --hairline-dark: rgba(229, 229, 229, 0.2);
   --control-border: #b9bbbd;
   --control-hover: #e7e9ec;
 
@@ -45,8 +39,6 @@
   --ash-light: #bcbec0;
 
   --on-dark: #ffffff;
-  --body-dark: rgba(255, 255, 255, 0.7);
-  --on-dark-mute: #cccccc;
 
   --font-display: "Source Sans Pro", "Helvetica Neue", Arial, Helvetica, sans-serif;
   --font-body: "Source Sans Pro", "Helvetica Neue", Arial, Helvetica, sans-serif;
@@ -108,7 +100,7 @@ h1, h2, h3 {
 }
 
 :focus-visible {
-  outline: 2px solid var(--blue);
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
@@ -125,8 +117,8 @@ h1, h2, h3 {
   align-items: center;
   height: 56px;
   padding: 0 32px;
-  background: var(--blue-active);
-  border-bottom: 1px solid var(--blue-active);
+  background: var(--header-orange);
+  border-bottom: 1px solid var(--header-orange);
   box-shadow: 0 1px 3px rgba(34, 36, 38, 0.2);
 }
 
@@ -135,32 +127,23 @@ h1, h2, h3 {
   align-items: center;
   gap: 12px;
   text-decoration: none;
-  color: var(--on-blue);
+  color: var(--on-accent);
 }
 
 .brand-mark {
   width: 24px;
   height: 27px;
-  filter: none;
-  animation: none;
 }
 
-.brand-shield-blue {
-  fill: var(--on-blue);
-}
-
-.brand-shield-red {
-  fill: var(--on-blue);
-}
-
-.brand-shield-border {
-  stroke: var(--on-blue);
+.brand-shield {
+  fill: var(--on-accent);
+  stroke: var(--on-accent);
   stroke-width: 5;
 }
 
 .brand-shield-bolt {
-  fill: var(--blue-active);
-  stroke: var(--blue-active);
+  fill: var(--header-orange);
+  stroke: var(--header-orange);
   stroke-width: 1.5;
   stroke-linejoin: round;
 }
@@ -185,11 +168,6 @@ h1, h2, h3 {
   padding: 40px 32px;
   background: var(--surface-soft);
   border-bottom: 1px solid var(--hairline-light);
-}
-
-.control-strip::before,
-.control-strip::after {
-  display: none;
 }
 
 .control-strip-copy {
@@ -232,12 +210,6 @@ h1, h2, h3 {
   border: 1px solid var(--hairline-light);
 }
 
-/* The old animated indicator stays in the DOM for compatibility with the
-   existing control logic, but this visual system uses a direct active fill. */
-.range-tab-indicator {
-  display: none;
-}
-
 .range-tab {
   position: relative;
   z-index: 1;
@@ -263,20 +235,12 @@ h1, h2, h3 {
 }
 
 .range-tab.active {
-  color: var(--on-blue);
-  background: var(--blue);
+  color: var(--on-accent);
+  background: var(--accent);
 }
 
 .range-tab:active:not(:disabled) {
-  background: var(--blue-pressed);
-}
-
-.range-tab.is-confirming:not(:active) {
-  animation: none;
-}
-
-.range-tab-indicator.is-confirming {
-  animation: none;
+  background: var(--accent-pressed);
 }
 
 /* Compact actions use the same restrained chrome as the reference UI. */
@@ -309,13 +273,12 @@ h1, h2, h3 {
   background: var(--canvas-light);
   border: 1px solid var(--control-border);
   border-radius: var(--radius-full);
-  transition: color 120ms ease, background-color 120ms ease, transform 120ms ease;
+  transition: color 120ms ease, background-color 120ms ease;
 }
 
 .source-search-button:hover {
   color: var(--ink);
   background: var(--control-hover);
-  transform: none;
 }
 
 .find-decks-button {
@@ -330,16 +293,14 @@ h1, h2, h3 {
   font-size: 18px;
   font-weight: 600;
   letter-spacing: 0;
-  color: var(--on-blue);
-  background: var(--blue);
+  color: var(--on-accent);
+  background: var(--accent);
   border-radius: var(--radius-full);
   transition: background-color 120ms ease;
-  animation: none;
 }
 
 .find-decks-button:hover:not([aria-disabled="true"]) {
-  background: var(--blue-pressed);
-  transform: none;
+  background: var(--accent-pressed);
 }
 
 .find-decks-button[aria-disabled="true"] {
@@ -400,7 +361,7 @@ body.is-loading .find-decks-icon {
   transition: border-color 120ms ease, background-color 120ms ease;
 }
 
-/* Global exclusions, shown under the deck slots */
+/* Global exclusions above the deck slots */
 .planner-exclude-strip {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(44px, 1fr));
@@ -521,10 +482,6 @@ body.is-loading .find-decks-icon {
   color: var(--success);
 }
 
-.deck-data-status.pending {
-  color: var(--mute-light);
-}
-
 .deck-data-button {
   flex-shrink: 0;
   min-height: 30px;
@@ -622,11 +579,24 @@ body.is-loading .find-decks-icon {
 .filter-modal {
   position: fixed;
   inset: 0;
-  z-index: 40;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  border: 0;
+  padding: 28px;
+  color: inherit;
+  background: rgba(0, 0, 0, 0.5);
+}
+
+.filter-modal[open] {
   display: grid;
   place-items: center;
-  padding: 28px;
-  background: rgba(0, 0, 0, 0.5);
+}
+
+.filter-modal::backdrop {
+  background: transparent;
 }
 
 body.modal-open {
@@ -691,14 +661,14 @@ body.modal-open {
   font-size: 18px;
   font-weight: 600;
   letter-spacing: 0;
-  color: var(--on-blue);
-  background: var(--blue);
+  color: var(--on-accent);
+  background: var(--accent);
   border-radius: var(--radius-full);
   transition: background-color 120ms ease;
 }
 
 .confirm-filters-button:hover {
-  background: var(--blue-pressed);
+  background: var(--accent-pressed);
 }
 
 .filter-editor-heading h3 {
@@ -718,7 +688,7 @@ body.modal-open {
   font-weight: 700;
   letter-spacing: 0.04em;
   text-transform: uppercase;
-  color: var(--blue);
+  color: var(--accent);
 }
 
 .data-intro {
@@ -760,20 +730,20 @@ body.modal-open {
   font-family: var(--font-display);
   font-weight: 600;
   text-decoration: none;
-  color: var(--on-blue);
-  background: var(--blue);
+  color: var(--on-accent);
+  background: var(--accent);
   border-radius: var(--radius-full);
 }
 
 .bookmarklet-link:hover {
-  background: var(--blue-pressed);
+  background: var(--accent-pressed);
 }
 
 .data-import-message {
   min-height: 24px;
   margin: 0;
   font-weight: 600;
-  color: var(--warning);
+  color: var(--body-light);
 }
 
 .clear-deck-button {
@@ -822,11 +792,6 @@ body.modal-open {
   color: var(--ink);
 }
 
-.picker-mode-tab.active {
-  background: var(--blue);
-  color: var(--on-blue);
-}
-
 .picker-mode-tab.active[data-mode="include"] {
   background: var(--success);
   color: #fff;
@@ -845,10 +810,6 @@ body.modal-open {
 .picker-scope-note {
   margin: 8px 2px 0;
   font-size: 13px;
-  color: var(--mute-light);
-}
-
-.picker-scope-note.global {
   color: var(--warning);
   font-weight: 600;
 }
@@ -903,6 +864,11 @@ body.modal-open {
   outline-offset: -1px;
 }
 
+.picker-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
 /* Dim with opacity, not filter: CSS filters inside the scrollable grid
    trigger Chrome paint corruption (cards render as stacked slivers). */
 .picker-card.excluded .picker-card-art {
@@ -933,7 +899,7 @@ body.modal-open {
   font-size: 12px;
   font-weight: 700;
   line-height: 1;
-  color: var(--on-blue);
+  color: var(--on-accent);
   background: var(--link);
   border-radius: var(--radius-full);
 }
@@ -946,6 +912,10 @@ body.modal-open {
 .exclude-card-strip {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(40px, 1fr));
+  align-content: start;
+  flex-shrink: 0;
+  max-height: 20vh;
+  overflow-y: auto;
   gap: 6px;
   padding-top: 12px;
   border-top: 1px solid var(--hairline-light);
@@ -1032,12 +1002,6 @@ body.results-stale .stale-notice {
   50% { opacity: 0.35; }
 }
 
-body.results-stale .results-list,
-body.results-stale .results-meta p {
-  opacity: 0.4;
-  transition: opacity 200ms ease;
-}
-
 .results-list {
   display: flex;
   flex-direction: column;
@@ -1064,7 +1028,7 @@ body.results-stale .results-meta p {
 }
 
 .results-list:empty::after {
-  content: "Pick a meta window, lock in any card constraints, then hit Find decks.";
+  content: "Choose your filters, import candidate data from RoyaleAPI, then select Find decks.";
   display: block;
   color: var(--mute-light);
 }
@@ -1120,10 +1084,10 @@ body.results-stale .results-meta p {
   font-size: 20px;
   font-weight: 700;
   line-height: 1;
-  color: var(--blue);
+  color: var(--accent);
 }
 
-/* The four decks' win conditions, e.g. "Golem · P.E.K.K.A · Hog Rider · Miner" */
+/* The four deck archetypes */
 .bundle-wincons {
   font-family: var(--font-body);
   font-size: 16px;
@@ -1159,7 +1123,7 @@ body.results-stale .results-meta p {
 
 .war-card[open] .chevron {
   rotate: 180deg;
-  color: var(--blue);
+  color: var(--accent);
 }
 
 .war-card-body {
@@ -1174,7 +1138,7 @@ body.results-stale .results-meta p {
 }
 
 .deck-panel {
-  --family-color: var(--blue);
+  --family-color: var(--accent);
   background: var(--canvas-light);
   border-radius: var(--radius-md);
   border: 1px solid var(--hairline-light);
@@ -1187,7 +1151,6 @@ body.results-stale .results-meta p {
 }
 
 .deck-panel:hover {
-  transform: none;
   border-color: color-mix(in srgb, var(--family-color) 55%, var(--hairline-light));
   box-shadow: 0 1px 3px rgba(34, 36, 38, 0.12);
 }
@@ -1214,7 +1177,7 @@ body.results-stale .results-meta p {
   font-family: var(--font-display);
   font-size: 12px;
   font-weight: 500;
-  color: var(--on-blue);
+  color: var(--on-accent);
   background: var(--family-color);
   border-radius: var(--radius-full);
   padding: 4px 10px;
@@ -1244,7 +1207,6 @@ body.results-stale .results-meta p {
 }
 
 .result-card-tile:hover .result-card-art {
-  transform: none;
   border-color: var(--family-color);
   box-shadow: 0 1px 3px rgba(34, 36, 38, 0.18);
 }
@@ -1301,8 +1263,8 @@ body.results-stale .results-meta p {
 }
 
 .page-button.active {
-  background: var(--blue);
-  color: var(--on-blue);
+  background: var(--accent);
+  color: var(--on-accent);
 }
 
 .page-button:disabled {
@@ -1401,7 +1363,7 @@ body.results-stale .results-meta p {
 .site-footer {
   padding: 48px 32px;
   background: var(--canvas-dark);
-  border-top: 4px solid var(--blue);
+  border-top: 4px solid var(--accent);
 }
 
 .site-footer p {
@@ -1410,7 +1372,7 @@ body.results-stale .results-meta p {
   margin-inline: auto;
   font-family: var(--font-display);
   font-size: 14px;
-  color: var(--on-blue);
+  color: var(--on-dark);
 }
 
 /* --- Responsive ------------------------------------------------------------ */
@@ -1440,9 +1402,7 @@ body.results-stale .results-meta p {
     grid-template-columns: repeat(auto-fill, 56px);
     grid-auto-rows: 68px;
   }
-}
 
-@media (max-width: 720px) {
   .site-header,
   .control-strip {
     padding-left: 16px;

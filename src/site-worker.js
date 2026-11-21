@@ -1,6 +1,7 @@
 const CARD_CATALOG = /*__CARD_CATALOG__*/ [];
-const CARD_KEYS = new Set(CARD_CATALOG.map((card) => card.key));
+const CARDS_BY_KEY = new Map(CARD_CATALOG.map((card) => [card.key, card]));
 const MAX_REQUEST_BYTES = 512 * 1024;
+const MAX_POOL_SIZE = 30;
 const ROYALE_API_ORIGIN = "https://royaleapi.com";
 const VALID_DAYS = new Set([1, 3, 7]);
 const WAR_DECK_SIZE = 4;
@@ -25,25 +26,26 @@ function withSecurityHeaders(headers = new Headers()) {
   return secured;
 }
 
-function jsonResponse(request, value, status = 200) {
-  const body = `${JSON.stringify(value)}\n`;
-  const headers = withSecurityHeaders({
+function jsonHeaders() {
+  return withSecurityHeaders({
     "Cache-Control": "no-store",
     "Content-Type": "application/json; charset=utf-8",
   });
-  return new Response(request.method === "HEAD" ? null : body, { status, headers });
 }
 
-function normalizeCardSlug(slug) {
-  return slug.replace(/-(?:ev\d+|hero)$/u, "");
+function jsonResponse(request, value, status = 200) {
+  const body = request.method === "HEAD" ? null : `${JSON.stringify(value)}\n`;
+  return new Response(body, { status, headers: jsonHeaders() });
 }
 
 function parseDeckStatsHref(href) {
+  if (typeof href !== "string") throw new Error("Missing deck stats URL.");
   const url = new URL(href, ROYALE_API_ORIGIN);
-  url.protocol = "https:";
   const prefix = "/decks/stats/";
   if (
+    !["http:", "https:"].includes(url.protocol) ||
     !["royaleapi.com", "www.royaleapi.com"].includes(url.hostname) ||
+    url.username || url.password || url.port ||
     !url.pathname.startsWith(prefix)
   ) {
     throw new Error(`Not a RoyaleAPI deck stats URL: ${href}`);
@@ -51,22 +53,27 @@ function parseDeckStatsHref(href) {
 
   const cards = decodeURIComponent(url.pathname.slice(prefix.length))
     .split(",")
-    .map((card) => card.trim())
-    .filter(Boolean);
+    .map((card) => card.trim());
   if (cards.length !== 8 || new Set(cards).size !== 8) {
     throw new Error(`Expected 8 unique cards in deck stats URL: ${href}`);
   }
 
-  const baseCards = cards.map(normalizeCardSlug);
+  const baseCards = cards.map((key) => {
+    const card = CARDS_BY_KEY.get(key);
+    if (!card) throw new Error(`Unknown card ${key}.`);
+    return card.baseKey;
+  });
   if (new Set(baseCards).size !== 8) {
     throw new Error(`Deck contains overlapping base cards after variant normalization: ${href}`);
   }
+  url.protocol = "https:";
   return { cards, baseCards, statsUrl: url.toString() };
 }
 
 function validateCardKeys(keys, label) {
   keys.forEach((key) => {
-    if (!CARD_KEYS.has(key)) throw new RequestError(`Unknown card key in ${label}: ${key}`);
+    if (typeof key !== "string") throw new RequestError(`Card keys in ${label} must be strings.`);
+    if (!CARDS_BY_KEY.has(key)) throw new RequestError(`Unknown card key in ${label}: ${key}`);
   });
 }
 
@@ -76,10 +83,12 @@ function normalizeSearch(days, include = [], exclude = []) {
     throw new RequestError("Search include and exclude filters must be arrays");
   }
 
-  const normalizedInclude = [...new Set(include.filter(Boolean))].sort();
-  const normalizedExclude = [...new Set(exclude.filter(Boolean))].sort();
+  const normalizedInclude = [...new Set(include.filter((key) => key !== ""))];
+  const normalizedExclude = [...new Set(exclude.filter((key) => key !== ""))];
   validateCardKeys(normalizedInclude, "include cards");
   validateCardKeys(normalizedExclude, "exclude cards");
+  normalizedInclude.sort();
+  normalizedExclude.sort();
 
   const overlap = normalizedInclude.find((card) => normalizedExclude.includes(card));
   if (overlap) throw new RequestError(`A search cannot include and exclude ${overlap}`);
@@ -109,6 +118,7 @@ function searchFromSourceUrl(sourceUrl) {
   if (
     url.protocol !== "https:" ||
     !["royaleapi.com", "www.royaleapi.com"].includes(url.hostname) ||
+    url.username || url.password || url.port ||
     url.pathname !== "/decks/popular"
   ) {
     throw new RequestError("Imported data must come from RoyaleAPI's popular-decks page.");
@@ -139,8 +149,8 @@ function normalizeImportPayload(payload) {
   if (payload.timeRange !== `${search.days}d`) {
     throw new RequestError("The imported meta window does not match its RoyaleAPI page.");
   }
-  if (!Array.isArray(payload.decks) || payload.decks.length > 30) {
-    throw new RequestError("Imported data must contain no more than 30 decks.");
+  if (!Array.isArray(payload.decks) || payload.decks.length > MAX_POOL_SIZE) {
+    throw new RequestError(`Imported data must contain no more than ${MAX_POOL_SIZE} decks.`);
   }
 
   const seenDecks = new Set();
@@ -155,17 +165,9 @@ function normalizeImportPayload(payload) {
     } catch (error) {
       throw new RequestError(`Imported deck ${index + 1} is invalid: ${error.message}`);
     }
-    parsed.cards.forEach((card) => {
-      if (!CARD_KEYS.has(card)) {
-        throw new RequestError(`Imported deck ${index + 1} contains unknown card ${card}.`);
-      }
-    });
     if (!deckMatchesSearch(parsed, search)) {
       throw new RequestError(`Imported deck ${index + 1} does not match the RoyaleAPI search.`);
     }
-    const deckKey = [...parsed.cards].sort().join(",");
-    if (seenDecks.has(deckKey)) return;
-    seenDecks.add(deckKey);
 
     if (
       !Array.isArray(deck.cards) ||
@@ -181,11 +183,16 @@ function normalizeImportPayload(payload) {
     if (typeof rating !== "number" || !Number.isFinite(rating) || rating < 0 || rating > 100) {
       throw new RequestError(`Imported deck ${index + 1} has an invalid rating.`);
     }
-    const winRate = deck.winRate == null ? null : Number(deck.winRate);
+    const winRate = typeof deck.winRate === "string" && deck.winRate.trim()
+      ? Number(deck.winRate)
+      : deck.winRate ?? null;
     if (winRate !== null && (!Number.isFinite(winRate) || winRate < 0 || winRate > 100)) {
       throw new RequestError(`Imported deck ${index + 1} has an invalid win rate.`);
     }
 
+    const deckKey = [...parsed.cards].sort().join(",");
+    if (seenDecks.has(deckKey)) return;
+    seenDecks.add(deckKey);
     decks.push({
       rank: index + 1,
       name: name || `Deck ${index + 1}`,
@@ -200,55 +207,63 @@ function normalizeImportPayload(payload) {
   return { search, decks };
 }
 
-function validateCandidateDeck(deck, index) {
-  if (!deck || !Array.isArray(deck.baseCards)) {
-    throw new Error(`Candidate deck ${index + 1} has no baseCards array.`);
-  }
-  if (deck.baseCards.length !== 8 || new Set(deck.baseCards).size !== 8) {
-    throw new Error(`Candidate deck ${index + 1} must contain 8 unique base cards.`);
-  }
+// Four candidate indexes fit in four bytes (four pools of at most 30 decks).
+function packBundle(indexes) {
+  return indexes.reduce((packed, index) => (packed << 8) | index, 0);
 }
 
-function deckIdentity(deck) {
-  return deck.statsUrl ?? deck.cards?.join(",") ?? deck.baseCards.join(",");
+function unpackBundle(bundle) {
+  return [bundle >>> 24, (bundle >>> 16) & 255, (bundle >>> 8) & 255, bundle & 255];
 }
 
 function findValidWarDecksFromPools(candidateDecks, candidatePools) {
-  candidateDecks.forEach(validateCandidateDeck);
-  const warDecks = [];
-  const seenBundles = new Set();
+  const capacity = candidatePools.reduce((count, pool) => count * pool.length, 1);
+  const bundles = new Uint32Array(capacity);
+  const scores = new Float64Array(capacity);
+  const order = [];
+  if (capacity === 0) return { bundles, scores, order };
 
-  function visit(poolIndex, indexes) {
+  const overlaps = candidateDecks.map((deck) =>
+    candidateDecks.map((other) => deck.baseCards.some((card) => other.baseCards.includes(card))),
+  );
+  const deckIds = new Map();
+  const identities = candidateDecks.map((deck) => {
+    const key = [...deck.cards].sort().join(",");
+    if (!deckIds.has(key)) deckIds.set(key, deckIds.size);
+    return deckIds.get(key);
+  });
+  const seenBundles = deckIds.size < candidateDecks.length ? new Set() : null;
+  const indexes = [];
+
+  function visit(poolIndex, ratingSum, lowestRating) {
     if (poolIndex === candidatePools.length) {
-      const decks = indexes.map((index) => candidateDecks[index]);
-      if (new Set(decks.flatMap((deck) => deck.baseCards)).size !== 32) return;
-      const bundleKey = decks.map(deckIdentity).sort().join("|");
-      if (seenBundles.has(bundleKey)) return;
-      seenBundles.add(bundleKey);
-      const ratings = decks.map((deck) => deck.rating);
-      const averageRating = ratings.reduce((sum, rating) => sum + rating, 0) / ratings.length;
-      const lowestRating = Math.min(...ratings);
-      warDecks.push({
-        id: indexes.join("-"),
-        bundleScore: averageRating * 0.75 + lowestRating * 0.25,
-        candidateIndexes: indexes,
-        deckRanks: decks.map((deck, index) => deck.rank ?? indexes[index] + 1),
-        deckNames: decks.map((deck) => deck.name ?? null),
-      });
+      if (seenBundles) {
+        const key = packBundle(indexes.map((index) => identities[index]).sort((a, b) => a - b));
+        if (seenBundles.has(key)) return;
+        seenBundles.add(key);
+      }
+      const position = order.length;
+      bundles[position] = packBundle(indexes);
+      scores[position] = (ratingSum / WAR_DECK_SIZE) * 0.75 + lowestRating * 0.25;
+      order.push(position);
       return;
     }
 
-    candidatePools[poolIndex].forEach((candidateIndex) => {
-      if (!indexes.includes(candidateIndex)) visit(poolIndex + 1, [...indexes, candidateIndex]);
-    });
+    for (const candidateIndex of candidatePools[poolIndex]) {
+      if (indexes.some((index) => overlaps[candidateIndex][index])) continue;
+      const rating = candidateDecks[candidateIndex].rating;
+      indexes.push(candidateIndex);
+      visit(poolIndex + 1, ratingSum + rating, Math.min(lowestRating, rating));
+      indexes.pop();
+    }
   }
 
-  visit(0, []);
-  warDecks.sort((a, b) => b.bundleScore - a.bundleScore);
-  return warDecks;
+  visit(0, 0, Infinity);
+  order.sort((a, b) => scores[b] - scores[a]);
+  return { bundles, scores, order };
 }
 
-function createWarDeckResult(options) {
+function warDeckResponse(options, compact) {
   const candidateDecks = [];
   const candidatePools = options.imports.map((record) => {
     const indexes = record.decks.map((deck) => {
@@ -258,12 +273,65 @@ function createWarDeckResult(options) {
     return indexes;
   });
 
-  return {
+  const metadata = {
     timeRange: `${options.days}d`,
     poolCount: candidatePools.length,
     candidateDecks,
-    warDecks: findValidWarDecksFromPools(candidateDecks, candidatePools),
   };
+  const { bundles, scores, order } = findValidWarDecksFromPools(candidateDecks, candidatePools);
+  // Stream results in either format without materializing the entire JSON response.
+  const encoder = new TextEncoder();
+  let offset = 0;
+  const resultsKey = compact ? "bundleIndexes" : "warDecks";
+  const body = new ReadableStream({
+    start(controller) {
+      controller.enqueue(encoder.encode(`${JSON.stringify(metadata).slice(0, -1)},"${resultsKey}":[`));
+    },
+    pull(controller) {
+      const batch = order.slice(offset, offset + 256).map((position) => {
+        if (compact) return bundles[position];
+        const candidateIndexes = unpackBundle(bundles[position]);
+        return JSON.stringify({
+          id: candidateIndexes.join("-"),
+          bundleScore: scores[position],
+          candidateIndexes,
+          deckRanks: candidateIndexes.map((index) => candidateDecks[index].rank),
+          deckNames: candidateIndexes.map((index) => candidateDecks[index].name),
+        });
+      });
+      if (batch.length > 0) {
+        controller.enqueue(encoder.encode(`${offset > 0 ? "," : ""}${batch.join(",")}`));
+        offset += batch.length;
+      }
+      if (offset === order.length) {
+        controller.enqueue(encoder.encode("]}\n"));
+        controller.close();
+      }
+    },
+  });
+  return new Response(body, { headers: jsonHeaders() });
+}
+
+async function readRequestText(request) {
+  if (!request.body) return "";
+  const reader = request.body.getReader();
+  const decoder = new TextDecoder();
+  let bytes = 0;
+  let body = "";
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) return body + decoder.decode();
+      bytes += value.byteLength;
+      if (bytes > MAX_REQUEST_BYTES) {
+        await reader.cancel().catch(() => {});
+        throw new RequestError("Candidate data is too large.", 413);
+      }
+      body += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    reader.releaseLock();
+  }
 }
 
 async function parseWarDeckRequest(request) {
@@ -274,17 +342,13 @@ async function parseWarDeckRequest(request) {
 
   let payload;
   try {
-    const body = await request.text();
-    if (new TextEncoder().encode(body).byteLength > MAX_REQUEST_BYTES) {
-      throw new RequestError("Candidate data is too large.", 413);
-    }
-    payload = JSON.parse(body);
+    payload = JSON.parse(await readRequestText(request));
   } catch (error) {
     if (error instanceof RequestError) throw error;
     throw new RequestError("Candidate data is not valid JSON.");
   }
 
-  const days = Number(payload?.days);
+  const days = typeof payload?.days === "string" ? Number(payload.days) : payload?.days;
   if (!VALID_DAYS.has(days)) throw new RequestError("days must be 1, 3, or 7");
   if (!Array.isArray(payload.deckFilters) || payload.deckFilters.length !== WAR_DECK_SIZE) {
     throw new RequestError("Exactly four deck filters are required.");
@@ -322,23 +386,28 @@ async function parseWarDeckRequest(request) {
     return record;
   });
 
-  return { days, deckFilters, imports };
+  return { days, imports };
 }
 
 async function serveIndex(request, env, url) {
   const assetUrl = new URL("/index.html", url);
-  const asset = await env.ASSETS.fetch(new Request(assetUrl, request));
+  const asset = await env.ASSETS.fetch(new Request(assetUrl, { method: request.method }));
   if (!asset.ok) return asset;
   const socialMetadata = [
     `<meta property="og:url" content="${url.origin}/" />`,
     `<meta property="og:image" content="${url.origin}/og.png" />`,
     `<meta name="twitter:image" content="${url.origin}/og.png" />`,
   ].join("\n    ");
-  const html = (await asset.text()).replace("<!--__SOCIAL_IMAGE_METADATA__-->", socialMetadata);
   const headers = withSecurityHeaders(asset.headers);
+  for (const header of ["Content-Length", "Content-Encoding", "ETag", "Last-Modified", "Accept-Ranges"]) {
+    headers.delete(header);
+  }
   headers.set("Cache-Control", "public, max-age=60");
   headers.set("Content-Type", "text/html; charset=utf-8");
-  return new Response(request.method === "HEAD" ? null : html, { status: 200, headers });
+  const html = request.method === "HEAD"
+    ? null
+    : (await asset.text()).replace("<!--__SOCIAL_IMAGE_METADATA__-->", () => socialMetadata);
+  return new Response(html, { status: 200, headers });
 }
 
 async function serveAsset(request, env) {
@@ -355,7 +424,7 @@ const worker = {
     const url = new URL(request.url);
     try {
       if (url.pathname === "/api/war-decks" && request.method === "POST") {
-        return jsonResponse(request, createWarDeckResult(await parseWarDeckRequest(request)));
+        return warDeckResponse(await parseWarDeckRequest(request), url.searchParams.get("format") === "compact");
       }
       if (request.method !== "GET" && request.method !== "HEAD") {
         return jsonResponse(request, { error: "Invalid request", message: "Method not allowed" }, 405);
@@ -367,9 +436,9 @@ const worker = {
         return jsonResponse(request, { cards: CARD_CATALOG });
       }
       if (url.pathname === "/" || url.pathname === "/index.html") {
-        return serveIndex(request, env, url);
+        return await serveIndex(request, env, url);
       }
-      return serveAsset(request, env);
+      return await serveAsset(request, env);
     } catch (error) {
       const status = error.statusCode ?? 502;
       return jsonResponse(

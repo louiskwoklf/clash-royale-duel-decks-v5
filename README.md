@@ -20,8 +20,9 @@ only that deck, while **Open all RoyaleAPI searches** updates every deck covered
 opened search. Candidate pools live only in the original Finder tab and are cleared by a
 page refresh or closing the tab. A short-lived browser-local handoff lets a pending import
 survive Cloudflare verification; it is deleted after the original Finder accepts the data.
-The worker validates the four submitted pools, evaluates their Cartesian product, and keeps
-only bundles whose 32 normalized cards are all unique.
+If a redirect drops the handoff ID and disconnects the tabs, reopen the search from the Finder.
+The worker validates the four submitted pools and prunes combinations as soon as they share
+a base card.
 
 ## Monthly card update
 
@@ -39,6 +40,8 @@ order, skips Tower Troops, adds or updates card information, downloads missing i
 and runs the test suite. If Clash Royale added a completely new base card, the command
 will ask once for its elixir cost. To use a saved HTML file instead, run
 `npm run sync-cards -- path/to/card-selector.html`.
+If validation fails, the command restores the previous catalog and removes the images
+it added in that run.
 
 ## Development
 

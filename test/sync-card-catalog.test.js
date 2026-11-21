@@ -68,6 +68,20 @@ test("omits Tower Troops from the playable catalog", () => {
   assert.equal(catalogEntries(parsed)[0].key, "goblins");
 });
 
+test("parses quoted attributes and ignores cards outside the selector", () => {
+  const card = selectorCard({ key: "goblins", title: "Goblins > Goblin &amp;#39;Gang", rarity: "Common" });
+  const duplicateOutsideSelector = selectorCard({ key: "goblins", title: "Goblins", rarity: "Common" });
+  const parsed = parseCardSelector(fullSelector([card]) + duplicateOutsideSelector);
+  assert.equal(parsed[0].name, "Goblins > Goblin &#39;Gang");
+  assert.equal(parsed.filter(({ key }) => key === "goblins").length, 1);
+});
+
+test("a card cannot borrow an image from outside its element", () => {
+  const card = selectorCard({ key: "goblins", title: "Goblins", rarity: "Common" });
+  const imageOutsideCard = card.replace(/(<img[^>]+>)(<\/div><\/div>)/u, "$2$1");
+  assert.throws(() => parseCardSelector(fullSelector([imageOutsideCard])), /missing its title, rarity, or image URL/u);
+});
+
 test("requests a 150 by 180 PNG from the supplied RoyaleAPI image", () => {
   const url = imageDownloadUrl(
     "https://cdns3.royaleapi.com/cdn-cgi/image/q=80,w=75,h=90,format=auto/" +
@@ -84,4 +98,5 @@ test("reads the managed catalog and elixir-cost sections", () => {
 
   assert.ok(sections.catalog.value.length >= 177);
   assert.equal(sections.costs.value.valkyrie, 4);
+  assert.equal(readCatalogSource(source.replace('"Hero Goblins"', '"Hero Goblins, }"')).catalog.value[0].name, "Hero Goblins, }");
 });

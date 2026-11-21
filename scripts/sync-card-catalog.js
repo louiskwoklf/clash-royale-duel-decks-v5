@@ -12,6 +12,7 @@ const execFileAsync = promisify(execFile);
 const ROOT = path.resolve(__dirname, "..");
 const CATALOG_PATH = path.join(ROOT, "src", "card-catalog.js");
 const CARD_IMAGE_DIR = path.join(ROOT, "public", "cards");
+const STAGING_DIR = path.join(ROOT, ".cache", "card-catalog-sync");
 const CATALOG_PREFIX = "const CARD_CATALOG = Object.freeze(";
 const CATALOG_SUFFIX = ".map((card) => Object.freeze(card)));";
 const COST_PREFIX = "const ELIXIR_COSTS = Object.freeze(";
@@ -27,20 +28,22 @@ const EXCLUDED_CARD_KEYS = new Set([
 ]);
 
 function decodeHtmlAttribute(value) {
-  return value
-    .replace(/&quot;/gu, '"')
-    .replace(/&#39;|&apos;/gu, "'")
-    .replace(/&lt;/gu, "<")
-    .replace(/&gt;/gu, ">")
-    .replace(/&amp;/gu, "&")
-    .replace(/&#x([0-9a-f]+);/giu, (_, digits) => String.fromCodePoint(Number.parseInt(digits, 16)))
-    .replace(/&#([0-9]+);/gu, (_, digits) => String.fromCodePoint(Number.parseInt(digits, 10)));
+  const named = { quot: '"', apos: "'", lt: "<", gt: ">", amp: "&" };
+  return value.replace(/&(quot|apos|lt|gt|amp|#x[0-9a-f]+|#[0-9]+);/giu, (_, entity) => {
+    const key = entity.toLowerCase();
+    if (Object.hasOwn(named, key)) return named[key];
+    const hex = key.startsWith("#x");
+    const code = Number.parseInt(key.slice(hex ? 2 : 1), hex ? 16 : 10);
+    return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : "\uFFFD";
+  });
 }
 
-function attributeValue(attributes, name) {
-  const escapedName = name.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-  const match = attributes.match(new RegExp(`(?:^|\\s)${escapedName}="([^"]*)"`, "u"));
-  return match ? decodeHtmlAttribute(match[1]) : null;
+function htmlAttributes(tag) {
+  return Object.fromEntries([...tag.matchAll(/\s+([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/gu)]
+    .map(([, name, doubleQuoted, singleQuoted]) => [
+      name.toLowerCase(),
+      decodeHtmlAttribute(doubleQuoted ?? singleQuoted),
+    ]));
 }
 
 function cardKind(key, evolutionValue) {
@@ -54,56 +57,70 @@ function cardBaseKey(key) {
 }
 
 function parseCardSelector(html) {
-  if (typeof html !== "string" || !html.includes('id="cardSelectorContent"')) {
-    throw new Error('Copy the outer HTML for <div id="cardSelectorContent"> and try again.');
+  const cards = [];
+  let foundSelector = false;
+  let depth = 0;
+  let card = null;
+  const tags = /<!--[\s\S]*?-->|<(\/?div|img)\b(?:[^<>"']|"[^"]*"|'[^']*')*>/giu;
+
+  for (const [tag, name] of String(html).matchAll(tags)) {
+    if (!name) continue;
+    const type = name.toLowerCase();
+    if (type === "div") {
+      const attributes = htmlAttributes(tag);
+      if (!foundSelector) {
+        if (attributes.id !== "cardSelectorContent") continue;
+        foundSelector = true;
+      }
+      depth += 1;
+      if (attributes.class?.split(/\s+/u).includes("crcard")) {
+        if (card) throw new Error("The selector contains nested card elements.");
+        card = { depth, attributes, imageUrl: null };
+      }
+    } else if (type === "img" && card && !card.imageUrl) {
+      card.imageUrl = htmlAttributes(tag).src;
+    } else if (type === "/div" && foundSelector) {
+      if (card?.depth === depth) {
+        cards.push(parseSelectorCard(card));
+        card = null;
+      }
+      depth -= 1;
+      if (depth === 0) break;
+    }
   }
 
-  const openings = [...html.matchAll(/<div\b([^>]*)>/gu)]
-    .map((match) => ({ attributes: match[1], index: match.index }))
-    .filter(({ attributes }) => {
-      const className = attributeValue(attributes, "class") ?? "";
-      return className.split(/\s+/u).includes("crcard") && attributeValue(attributes, "data-key");
-    });
-
-  const cards = openings.map((opening, index) => {
-    const key = attributeValue(opening.attributes, "data-key");
-    const name = attributeValue(opening.attributes, "data-title");
-    const rarity = attributeValue(opening.attributes, "data-rarity");
-    const evolution = attributeValue(opening.attributes, "data-evolution") ?? "";
-    const end = openings[index + 1]?.index ?? html.length;
-    const block = html.slice(opening.index, end);
-    const imageTag = block.match(/<img\b([^>]*)>/u)?.[1] ?? "";
-    const imageUrl = attributeValue(imageTag, "src");
-
-    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(key)) {
-      throw new Error(`RoyaleAPI supplied an invalid card identifier: ${JSON.stringify(key)}.`);
-    }
-    if (!name || !rarity || !imageUrl) {
-      throw new Error(`Card ${key} is missing its title, rarity, or image URL.`);
-    }
-
-    return {
-      key,
-      name,
-      rarity,
-      kind: cardKind(key, evolution),
-      baseKey: cardBaseKey(key),
-      imageUrl,
-    };
-  });
-
+  if (!foundSelector) {
+    throw new Error('Copy the outer HTML for <div id="cardSelectorContent"> and try again.');
+  }
+  if (depth !== 0) {
+    throw new Error("The selector is missing its closing tag. Copy the complete selector block.");
+  }
   if (cards.length < 100) {
     throw new Error(`Only ${cards.length} cards were found. Copy the complete selector block.`);
   }
 
-  const duplicates = cards.filter((card, index) =>
-    cards.findIndex((candidate) => candidate.key === card.key) !== index,
-  );
-  if (duplicates.length > 0) {
-    throw new Error(`The selector contains duplicate cards: ${[...new Set(duplicates.map((card) => card.key))].join(", ")}.`);
+  const seen = new Set();
+  const duplicates = new Set();
+  for (const { key } of cards) {
+    if (seen.has(key)) duplicates.add(key);
+    seen.add(key);
+  }
+  if (duplicates.size > 0) {
+    throw new Error(`The selector contains duplicate cards: ${[...duplicates].join(", ")}.`);
   }
 
   return cards;
+}
+
+function parseSelectorCard({ attributes, imageUrl }) {
+  const { "data-key": key, "data-title": name, "data-rarity": rarity, "data-evolution": evolution } = attributes;
+  if (!key || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(key)) {
+    throw new Error(`RoyaleAPI supplied an invalid card identifier: ${JSON.stringify(key)}.`);
+  }
+  if (!name || !rarity || !imageUrl) {
+    throw new Error(`Card ${key} is missing its title, rarity, or image URL.`);
+  }
+  return { key, name, rarity, kind: cardKind(key, evolution), baseKey: cardBaseKey(key), imageUrl };
 }
 
 function readManagedJson(source, prefix, suffix, label) {
@@ -113,7 +130,8 @@ function readManagedJson(source, prefix, suffix, label) {
     throw new Error(`Could not find the managed ${label} section in src/card-catalog.js.`);
   }
   const jsonStart = start + prefix.length;
-  const managedJson = source.slice(jsonStart, end).replace(/,\s*([}\]])/gu, "$1");
+  const managedJson = source.slice(jsonStart, end)
+    .replace(/("(?:[^"\\]|\\.)*")|,\s*(?=[}\]])/gu, (_, quoted) => quoted ?? "");
   return {
     value: JSON.parse(managedJson),
     start: jsonStart,
@@ -187,7 +205,7 @@ async function promptForMissingCosts(cards, costs) {
       const card = cardByBaseKey.get(key);
       let value;
       while (!Number.isInteger(value) || value < 1 || value > 10) {
-        value = Number.parseInt(await prompt.question(`Elixir cost for ${card.name} (${key}): `), 10);
+        value = Number(await prompt.question(`Elixir cost for ${card.name} (${key}): `));
       }
       costs[key] = value;
     }
@@ -219,7 +237,8 @@ async function downloadMissingImages(cards) {
   for (const card of cards) {
     try {
       await fs.access(path.join(CARD_IMAGE_DIR, `${card.key}.png`));
-    } catch {
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
       missing.push(card);
     }
   }
@@ -237,21 +256,81 @@ async function runTests() {
   await new Promise((resolve, reject) => {
     const child = spawn("npm", ["test"], { cwd: ROOT, stdio: "inherit" });
     child.once("error", reject);
-    child.once("exit", (code) => {
+    child.once("close", (code, signal) => {
       if (code === 0) resolve();
-      else reject(new Error(`Tests failed with exit code ${code}.`));
+      else reject(new Error(`Tests failed (${signal ?? `exit code ${code}`}).`));
     });
   });
 }
 
+async function updateCatalogFiles(source, nextSource, downloads) {
+  await fs.mkdir(path.dirname(STAGING_DIR), { recursive: true });
+  try {
+    await fs.mkdir(STAGING_DIR);
+  } catch (error) {
+    if (error.code !== "EEXIST") throw error;
+    throw new Error(`Another sync is staging changes in ${STAGING_DIR}. If it was interrupted, remove that directory before retrying.`);
+  }
+
+  const createdImages = [];
+  const stagedCatalog = path.join(STAGING_DIR, "card-catalog.js");
+  let replacedCatalog = false;
+  try {
+    if (await fs.readFile(CATALOG_PATH, "utf8") !== source) {
+      throw new Error("The catalog changed during this sync. Run the command again.");
+    }
+    await fs.mkdir(CARD_IMAGE_DIR, { recursive: true });
+    for (const { card, bytes } of downloads) {
+      const name = `${card.key}.png`;
+      const stagedImage = path.join(STAGING_DIR, name);
+      const destination = path.join(CARD_IMAGE_DIR, name);
+      await fs.writeFile(stagedImage, bytes);
+      try {
+        await fs.link(stagedImage, destination);
+        createdImages.push(destination);
+      } catch (error) {
+        if (error.code !== "EEXIST") throw error;
+      }
+    }
+    if (nextSource !== source) {
+      await fs.writeFile(stagedCatalog, nextSource, "utf8");
+      await fs.rename(stagedCatalog, CATALOG_PATH);
+      replacedCatalog = true;
+    }
+    process.stdout.write("\nChecking the updated catalog…\n");
+    await runTests();
+    return createdImages.length;
+  } catch (error) {
+    if (replacedCatalog) {
+      if (await fs.readFile(CATALOG_PATH, "utf8") !== nextSource) {
+        throw new Error(`${error.message} The catalog was edited during validation. Review those edits before retrying.`, { cause: error });
+      }
+      await fs.writeFile(stagedCatalog, source, "utf8");
+      await fs.rename(stagedCatalog, CATALOG_PATH);
+    }
+    await Promise.all(createdImages.map((filename) => fs.rm(filename, { force: true })));
+    if (replacedCatalog || createdImages.length > 0) {
+      try {
+        const { buildSite } = require("../src/build-site");
+        await buildSite();
+      } catch (buildError) {
+        throw new Error(`${error.message} The restored catalog could not be rebuilt (${buildError.message}).`, { cause: error });
+      }
+    }
+    throw error;
+  } finally {
+    await fs.rm(STAGING_DIR, { recursive: true, force: true });
+  }
+}
+
 async function syncCardCatalog(html) {
   const selectorCards = parseCardSelector(html);
-  const cards = selectorCards.filter((card) => !EXCLUDED_CARD_KEYS.has(card.key));
+  const nextCatalog = catalogEntries(selectorCards);
   const source = await fs.readFile(CATALOG_PATH, "utf8");
   const { catalog: catalogSection, costs: costSection } = readCatalogSource(source);
   const oldCatalog = catalogSection.value;
   const oldKeys = new Set(oldCatalog.map((card) => card.key));
-  const newKeys = new Set(cards.map((card) => card.key));
+  const newKeys = new Set(nextCatalog.map((card) => card.key));
   const missingFromPaste = oldCatalog.filter((card) => !newKeys.has(card.key));
   if (missingFromPaste.length > 0) {
     throw new Error(
@@ -259,30 +338,24 @@ async function syncCardCatalog(html) {
         `${missingFromPaste.map((card) => card.key).join(", ")}.`,
     );
   }
+  const missingBase = nextCatalog.find((card) => !newKeys.has(card.baseKey));
+  if (missingBase) {
+    throw new Error(`Card ${missingBase.key} is missing its base card ${missingBase.baseKey}.`);
+  }
 
-  const costs = await promptForMissingCosts(cards, costSection.value);
-  const downloaded = await downloadMissingImages(cards);
-  const nextCatalog = catalogEntries(selectorCards);
+  const costs = await promptForMissingCosts(nextCatalog, costSection.value);
+  const downloads = await downloadMissingImages(selectorCards.filter((card) => newKeys.has(card.key)));
   const sortedCosts = Object.fromEntries(Object.entries(costs).sort(([a], [b]) => a.localeCompare(b)));
 
   let nextSource = replaceManagedJson(source, catalogSection, nextCatalog);
   const nextSections = readCatalogSource(nextSource);
   nextSource = replaceManagedJson(nextSource, nextSections.costs, sortedCosts);
 
-  await fs.mkdir(CARD_IMAGE_DIR, { recursive: true });
-  await Promise.all(
-    downloaded.map(({ card, bytes }) =>
-      fs.writeFile(path.join(CARD_IMAGE_DIR, `${card.key}.png`), bytes),
-    ),
-  );
-  await fs.writeFile(CATALOG_PATH, nextSource, "utf8");
-
-  const added = nextCatalog.filter((card) => !oldKeys.has(card.key));
+  const downloaded = await updateCatalogFiles(source, nextSource, downloads);
   return {
-    selectorCount: selectorCards.length,
     catalogCount: nextCatalog.length,
-    added,
-    downloaded: downloaded.map(({ card }) => card),
+    added: nextCatalog.filter((card) => !oldKeys.has(card.key)),
+    downloaded,
   };
 }
 
@@ -302,13 +375,8 @@ async function main() {
   process.stdout.write(`\nSynced ${result.catalogCount} playable cards in RoyaleAPI order.\n`);
   if (result.added.length > 0) {
     process.stdout.write(`Added: ${result.added.map((card) => card.name).join(", ")}\n`);
-  } else {
-    process.stdout.write("No new card metadata was needed.\n");
   }
-  process.stdout.write(`Downloaded ${result.downloaded.length} missing image${result.downloaded.length === 1 ? "" : "s"}.\n`);
-  process.stdout.write("\nChecking the updated catalog…\n");
-  await runTests();
-  process.stdout.write("\nCard catalog is ready.\n");
+  process.stdout.write(`Downloaded ${result.downloaded} missing image${result.downloaded === 1 ? "" : "s"}.\n`);
 }
 
 if (require.main === module) {
@@ -319,13 +387,8 @@ if (require.main === module) {
 }
 
 module.exports = {
-  EXCLUDED_CARD_KEYS,
   catalogEntries,
-  cardBaseKey,
-  cardKind,
   imageDownloadUrl,
   parseCardSelector,
   readCatalogSource,
-  replaceManagedJson,
-  syncCardCatalog,
 };

@@ -17,14 +17,14 @@ async function loadBookmarkletFunction(context) {
   return vm.runInNewContext(`(${source.slice(start, end)})`, context);
 }
 
-function deckContainer() {
+function deckContainer(hasStatsLink) {
   const cards = Array.from({ length: 8 }, (_, index) => ({
     classList: ["deck_card", `deck_card_key_card-${index + 1}`],
   }));
   const segment = {
     textContent: "Rating Usage Wins Draws Losses 72.5 54.3% 0.0% 45.7%",
     querySelector(selector) {
-      if (selector === 'a[href^="/decks/stats/"]') {
+      if (hasStatsLink && selector === 'a[href^="/decks/stats/"]') {
         return { href: "https://royaleapi.com/decks/stats/card-1,card-2,card-3,card-4,card-5,card-6,card-7,card-8" };
       }
       if (selector === "h4") return { textContent: "Test deck" };
@@ -37,7 +37,7 @@ function deckContainer() {
   return { querySelectorAll: () => [segment] };
 }
 
-function bookmarkletContext(href, opener = null) {
+function bookmarkletContext(href, opener = null, hasStatsLink = true) {
   const assigned = [];
   const alerts = [];
   const listeners = new Map();
@@ -74,7 +74,7 @@ function bookmarkletContext(href, opener = null) {
       URL,
       TextEncoder,
       btoa: (value) => Buffer.from(value, "binary").toString("base64"),
-      document: { querySelector: () => deckContainer() },
+      document: { querySelector: () => deckContainer(hasStatsLink) },
       window,
     },
     listeners,
@@ -136,4 +136,24 @@ test("bookmarklet uses the fast opener path when it is still connected", async (
     },
   });
   assert.equal(harness.window.didClose, true);
+});
+
+test("bookmarklet reports an incomplete deck instead of importing it as an empty pool", async () => {
+  const harness = bookmarkletContext(
+    "https://royaleapi.com/decks/popular?time=3d&wdf_import=transfer-123",
+    null,
+    false,
+  );
+  const collect = await loadBookmarkletFunction(harness.context);
+  collect("https://war-decks.example");
+  assert.equal(harness.assigned.length, 0);
+  assert.match(harness.alerts[0], /stats link is not ready/u);
+});
+
+test("a detached bookmarklet cannot guess the Finder search without a handoff ID", async () => {
+  const harness = bookmarkletContext("https://royaleapi.com/decks/popular?time=3d");
+  const collect = await loadBookmarkletFunction(harness.context);
+  collect("https://war-decks.example");
+  assert.equal(harness.assigned.length, 0);
+  assert.match(harness.alerts[0], /Reopen this search from the Finder/u);
 });
