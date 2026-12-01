@@ -91,7 +91,7 @@ function buildPopularDecksUrl(search) {
     sort: "rating",
     size: "30",
     players: "PvP",
-    min_ranked_trophies: "1600",
+    min_ranked_trophies: "2000",
     max_ranked_trophies: "4400",
     min_elixir: "1",
     max_elixir: "9",
