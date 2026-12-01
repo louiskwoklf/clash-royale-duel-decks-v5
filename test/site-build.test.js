@@ -93,7 +93,14 @@ test("Sites worker serves the finished page with absolute social metadata", asyn
   assert.match(response.headers.get("content-type"), /^text\/html/u);
   const html = await response.text();
   assert.match(html, /<title>War Deck Finder<\/title>/u);
-  assert.doesNotMatch(html, /rel="icon"|favicon\.svg|bookmarklet-icon/u);
+  assert.match(html, /<link rel="icon"[^>]+href="\/royaleapi-logo-128\.png"/u);
+  assert.match(html, /<link rel="apple-touch-icon"[^>]+href="\/royaleapi-logo-128\.png"/u);
+  const iconResponse = await worker.fetch(new Request("https://war-decks.example/royaleapi-logo-128.png"), env);
+  assert.equal(iconResponse.status, 200);
+  assert.deepEqual(
+    Buffer.from(await iconResponse.arrayBuffer()),
+    await fs.readFile(path.join(ROOT, "public/royaleapi-logo-128.png")),
+  );
   assert.match(html, /class="brand-name">War Deck Finder<\/span>/u);
   assert.match(
     html,
@@ -162,8 +169,7 @@ test("client returns bookmarklet data through a Cloudflare-safe local relay", as
   assert.doesNotMatch(app, /bundles found · 4 candidate pools/u);
   assert.doesNotMatch(html, /id="clear-deck-button"/u);
   assert.match(html, /Install the bookmarklet once/u);
-  assert.match(html, />\s*Send search to Finder\s*<\/a>/u);
-  assert.doesNotMatch(html, /⚡ Send search to Finder/u);
+  assert.match(html, /<a id="bookmarklet-link"[^>]*>\s*<img [^>]*src="\/royaleapi-logo-128\.png"[^>]*>\s*Send Search\s*<\/a>/u);
   assert.match(app, /javascript:\/\*war-deck-finder-bookmarklet-v4\*\//u);
   assert.match(app, /pageUrl\.searchParams\.get\("wdf_import"\)/u);
   assert.match(app, /window\.location\.assign\(`\$\{targetOrigin\}\/#import=/u);
