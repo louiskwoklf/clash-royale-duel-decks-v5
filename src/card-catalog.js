@@ -443,6 +443,13 @@ const CARD_CATALOG = Object.freeze([
     "baseKey": "mega-knight"
   },
   {
+    "key": "archer-queen-ev1",
+    "name": "Archer Queen Evolution",
+    "rarity": "Champion",
+    "kind": "evolution",
+    "baseKey": "archer-queen"
+  },
+  {
     "key": "skeletons",
     "name": "Skeletons",
     "rarity": "Common",
@@ -1302,6 +1309,13 @@ const CARD_CATALOG = Object.freeze([
     "rarity": "Champion",
     "kind": "normal",
     "baseKey": "boss-bandit"
+  },
+  {
+    "key": "barbarian-king",
+    "name": "Barbarian King",
+    "rarity": "Champion",
+    "kind": "normal",
+    "baseKey": "barbarian-king"
   }
 ].map((card) => Object.freeze(card)));
 
@@ -1316,6 +1330,7 @@ const ELIXIR_COSTS = Object.freeze({
   "bandit": 3,
   "barbarian-barrel": 2,
   "barbarian-hut": 6,
+  "barbarian-king": 7,
   "barbarians": 5,
   "bats": 2,
   "battle-healer": 4,
